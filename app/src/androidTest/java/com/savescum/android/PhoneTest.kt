@@ -40,7 +40,7 @@ class PhoneTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = inst.targetContext
     private val ui = UiDevice.getInstance(inst)
-    private val phone = File(Environment.getExternalStorageDirectory(), "TestGame")
+    private val phone = File(Environment.getExternalStorageDirectory(), "A Test Game")
 
     @Before fun clean() {
         ui.executeShellCommand("appops set ${app.packageName} MANAGE_EXTERNAL_STORAGE allow")
@@ -113,6 +113,13 @@ class PhoneTest {
         assertEquals(setOf("g1", "g2", id), SaveZip(cloud.main).gameIds)
     }
 
+    /** Saved for looking at in the build's log. */
+    private fun shot(name: String) {
+        Thread.sleep(1500)
+        ui.executeShellCommand("mkdir -p /data/local/tmp/shots")
+        ui.executeShellCommand("screencap -p /data/local/tmp/shots/$name.png")
+    }
+
     private fun open() {
         app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName)!!
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -127,6 +134,7 @@ class PhoneTest {
         Log.i("SaveScumTest", "Steam gave a sign-in link")
         tap("Cancel")
         see("Or use your password")
+        shot("1signin")
     }
 
     @Test fun c_screens() {
@@ -142,12 +150,16 @@ class PhoneTest {
             open()
             see("OK", 90000); tap("OK")
             see("Not set up here")
+            shot("2home")
             tap("Moon: Harbour")
             see("Where it saves on this phone")
+            shot("3game")
             tap("Choose the folder for \"Saves\"")
-            tap("TestGame"); tap("saves"); see("a.sav")
+            tap("A Test Game"); tap("saves"); see("a.sav")
+            shot("4picker")
             tap("Use this folder")
             see("${phone.path}/saves")
+            shot("5linked")
             tap("Choose the app that plays it")
             see("Which app plays it?"); see("com.")
             ui.pressBack(); see("Where it saves on this phone")

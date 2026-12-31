@@ -61,4 +61,4 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest || (cat app/build/outputs/androidTest-results/connected/debug/*.xml | head -c 12000; adb logcat -d -s SaveScum SaveScumTest AndroidRuntime | tail -120; exit 1)
+          script: bash .github/phone.sh
