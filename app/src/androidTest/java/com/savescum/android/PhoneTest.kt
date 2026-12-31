@@ -131,7 +131,17 @@ class PhoneTest {
         app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName)!!
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     }
-    private fun see(text: String, ms: Long = 15000) = assertNotNull("\"$text\" isn't on screen", ui.wait(Until.findObject(By.textContains(text)), ms))
+    private fun see(text: String, ms: Long = 30000) {
+        val end = System.currentTimeMillis() + ms
+        while (ui.wait(Until.findObject(By.textContains(text)), 2000) == null) {
+            // The virtual phone's own programs can stall and cover the app
+            ui.findObject(By.res("android:id/aerr_wait"))?.click()
+            if (System.currentTimeMillis() > end) {
+                shot("failed")
+                fail("\"$text\" isn't on screen")
+            }
+        }
+    }
     private fun tap(text: String) { see(text); ui.findObject(By.textContains(text)).click(); ui.waitForIdle() }
 
     @Test fun b_steamAnswers() {
