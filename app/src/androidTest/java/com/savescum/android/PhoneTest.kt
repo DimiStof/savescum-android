@@ -142,7 +142,16 @@ class PhoneTest {
             }
         }
     }
-    private fun tap(text: String) { see(text); ui.findObject(By.textContains(text)).click(); ui.waitForIdle() }
+    private fun tap(text: String) {
+        see(text)
+        for (i in 1..10) {      // the screen can redraw between finding something and tapping it
+            val done = runCatching { ui.findObject(By.textContains(text))!!.click() }.isSuccess
+            ui.waitForIdle()
+            if (done) return
+            Thread.sleep(500)
+        }
+        fail("Couldn't tap \"$text\"")
+    }
 
     @Test fun b_steamAnswers() {
         open()
@@ -200,6 +209,10 @@ class PhoneTest {
             tap("Unhide this game")
             see("Moon: Harbour"); see("Two")
             assertEquals(emptySet<String>(), Store(app).hidden)
+            ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
+            tap("Hide games not set up here (1)")
+            assertTrue("Two is still listed", ui.wait(Until.gone(By.text("Two")), 15000))
+            assertEquals(setOf("g2"), Store(app).hidden)
         } finally {
             ui.executeShellCommand("svc wifi enable"); ui.executeShellCommand("svc data enable")
         }
