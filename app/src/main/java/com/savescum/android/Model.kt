@@ -44,12 +44,9 @@ class Model(app: Application) : AndroidViewModel(app) {
     var code by mutableStateOf<Steam.CodeRequest?>(null)
     private var signIn: Job? = null
 
-    /** The game we started, to back up when the user comes back. */
-    private var playing: String? = null
-
     init {
         viewModelScope.launch { games = sync.games() }
-        if (store.account != null) refresh()
+        if (store.account != null && store.playing == null) refresh()
     }
 
     fun go(s: Screen) { stack.add(s) }
@@ -81,7 +78,7 @@ class Model(app: Application) : AndroidViewModel(app) {
 
     fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), after: () -> Unit = {}) = work("Checking Steam Cloud…") {
         val r = sync.sync(ids, choices) { busy = it }
-        asking.clear()
+        asking.removeAll { it.id in ids }
         asking.addAll(r.ask)
         if (r.problems.isNotEmpty()) message = "Not everything synced" to r.problems.joinToString("\n\n")
         else if (r.ask.isEmpty()) {
@@ -201,17 +198,17 @@ class Model(app: Application) : AndroidViewModel(app) {
             return
         }
         sync(listOf(game.id)) {
-            playing = game.id
+            store.playing = game.id
             getApplication<Application>().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 
-    private var left = false
-    fun paused() { left = playing != null }
+    private var left = store.playing != null      // Android may have closed us during the game
+    fun paused() { left = store.playing != null }
     fun resumed() {
-        val id = playing
-        if (left && id != null) {
-            playing = null
+        val id = store.playing
+        if (left && id != null && store.account != null && busy == null) {
+            store.playing = null
             left = false
             sync(listOf(id))
         }

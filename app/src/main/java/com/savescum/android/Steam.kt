@@ -55,8 +55,15 @@ data class Account(val name: String, val token: String)
 
 data class CloudFile(val name: String, val sha: String, val time: Long, val size: Int)
 
+/** Where backups are kept. Steam's cloud, or a stand-in for tests. */
+interface Cloud {
+    suspend fun list(account: Account, app: Int): List<CloudFile>
+    suspend fun download(account: Account, app: Int, file: CloudFile, to: File)
+    suspend fun upload(account: Account, app: Int, files: Map<String, File>)
+}
+
 /** Steam sign-in and cloud files, over the same connection the Steam program uses. */
-object Steam {
+object Steam : Cloud {
     private const val TAG = "SaveScum"
     private const val LOGIN_ID = 0x5A5C01      // differs from Steam's own, so signing in here doesn't sign it out
 
@@ -199,15 +206,15 @@ object Steam {
 
     // ── Cloud files ─────────────────────────────────────────────────────────
 
-    suspend fun list(account: Account, app: Int): List<CloudFile> = withContext(Dispatchers.IO) {
+    override suspend fun list(account: Account, app: Int): List<CloudFile> = withContext(Dispatchers.IO) {
         val all = cloud(account).getAppFileListChange(app).await()
-        all.files.map { f ->
+        all.files.filter { !it.persistState.toString().endsWith("Deleted") }.map { f ->
             CloudFile(all.pathPrefixes.getOrElse(f.pathPrefixIndex) { "" } + f.filename,
                 f.shaFile.joinToString("") { "%02x".format(it) }, f.timestamp.time, f.rawFileSize)
         }
     }
 
-    suspend fun download(account: Account, app: Int, file: CloudFile, to: File) = withContext(Dispatchers.IO) {
+    override suspend fun download(account: Account, app: Int, file: CloudFile, to: File): Unit = withContext(Dispatchers.IO) {
         val info = cloud(account).clientFileDownload(app, file.name).await()
         if (info.encrypted) throw Trouble("Steam sent the backup encrypted, which SaveScum can't read.")
         if (info.urlHost.isEmpty()) throw Trouble("Steam didn't offer a download for the backup. Try again.")
@@ -231,7 +238,7 @@ object Steam {
     }
 
     /** Uploads the files together. Steam keeps the old ones if any of them fails. */
-    suspend fun upload(account: Account, app: Int, files: Map<String, File>) = withContext(Dispatchers.IO) {
+    override suspend fun upload(account: Account, app: Int, files: Map<String, File>): Unit = withContext(Dispatchers.IO) {
         val cloud = cloud(account)
         val build = cloud.getAppFileListChange(app).await().appBuildIDHwm
         val batch = cloud.beginAppUploadBatch(appId = app, machineName = deviceName, filesToUpload = files.keys.toList(),

@@ -42,6 +42,11 @@ class Store(context: Context) {
         get() = json.optString("hostName", "Just Cause")
         set(v) { json.put("hostName", v); save() }
 
+    /** The game that was started from here, to back up when the user comes back, even if Android closed us meanwhile. */
+    var playing: String?
+        get() = json.optString("playing").ifEmpty { null }
+        set(v) { json.put("playing", v ?: ""); save() }
+
     var account: Account?
         get() = runCatching {
             Account(json.getString("account"), unlock(json.getString("token")))

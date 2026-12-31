@@ -1,0 +1,160 @@
+package com.savescum.android
+
+import android.content.Intent
+import android.os.Environment
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.io.File
+
+private const val MAIN = "%WinMyDocuments%JustCause/Saves/JCSaves/cloudsave.dat"
+
+/** A cloud kept in a folder. */
+private class FakeCloud(private val dir: File) : Cloud {
+    var uploads = 0
+    var beforeUpload: () -> Unit = {}
+    val main = File(dir, "0")
+    private val files = linkedMapOf(MAIN to main)
+    override suspend fun list(account: Account, app: Int) =
+        files.map { (n, f) -> CloudFile(n, SaveZip.sha1(f), 0, f.length().toInt()) }.also { beforeUpload() }
+    override suspend fun download(account: Account, app: Int, file: CloudFile, to: File) { files[file.name]!!.copyTo(to, true) }
+    override suspend fun upload(account: Account, app: Int, files: Map<String, File>) {
+        uploads++
+        for ((n, f) in files) f.copyTo(this.files.getOrPut(n) { File(dir, "${this.files.size}") }, true)
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class PhoneTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val app = inst.targetContext
+    private val ui = UiDevice.getInstance(inst)
+    private val phone = File(Environment.getExternalStorageDirectory(), "TestGame")
+
+    @Before fun clean() {
+        ui.executeShellCommand("appops set ${app.packageName} MANAGE_EXTERNAL_STORAGE allow")
+        app.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+        phone.deleteRecursively()
+    }
+
+    private fun pc(to: File) { javaClass.getResourceAsStream("/from_pc.dat")!!.use { i -> to.outputStream().use { i.copyTo(it) } } }
+
+    @Test fun a_wholeSync() = runBlocking {
+        val cloud = FakeCloud(File(app.cacheDir, "fake").apply { deleteRecursively(); mkdirs() })
+        pc(cloud.main)
+        val store = Store(app)
+        store.account = Account("someone", "secret-token")
+        assertEquals(Account("someone", "secret-token"), Store(app).account)
+        assertFalse(File(app.filesDir, "state.json").readText().contains("secret-token"))
+        val sync = Sync(app, store, cloud)
+        sync.refresh {}
+        assertEquals(listOf("Moon: Harbour", "Two"), sync.games().map { it.name })
+        store.setLink("g1", Link(listOf(Place("Saves", File(phone, "s").path), Place("one.sav", File(phone, "one.sav").path))))
+        store.setLink("g2", Link(listOf(Place("Two", File(phone, "two").path))))
+        suspend fun go(vararg c: Pair<String, Keep>) = sync.sync(listOf("g1", "g2"), mapOf(*c)) {}
+
+        assertEquals(2, go().downloaded.size)
+        assertTrue(File(phone, "s/sub/b.sav").isFile && File(phone, "one.sav").isFile && File(phone, "two/x").isFile)
+        assertEquals(2, go().same.size)
+        assertEquals(0, cloud.uploads)
+
+        File(phone, "s/a.sav").writeText("phone 1")
+        assertEquals(listOf("Moon: Harbour"), go().uploaded)
+        assertEquals(1, cloud.uploads)
+        val z = SaveZip(cloud.main)
+        assertEquals(listOf("Saves", "Saves~2", "one.sav"), z.roots("g1"))
+        assertEquals(2, go().same.size)
+
+        // Changed on both sides
+        fun otherDevice(text: String) {
+            val f = File(app.cacheDir, "other").apply { writeText(text) }
+            val next = File(app.cacheDir, "next.zip")
+            SaveZip(cloud.main).writeWith(next, "g2", "Two", listOf("Two"), mapOf("Two/x" to f), "2027-01-01T00:00:00")
+            next.copyTo(cloud.main, true)
+        }
+        otherDevice("pc 1")
+        File(phone, "two/x").writeText("phone 2")
+        assertEquals(listOf("Two"), go().ask.map { it.name })
+        assertEquals("phone 2", File(phone, "two/x").readText())
+        assertEquals(listOf("Two"), go("g2" to Keep.CLOUD).downloaded)
+        assertEquals("pc 1", File(phone, "two/x").readText())
+        val copy = sync.olderCopies("Two").first()
+        sync.restoreCopy(copy, sync.games().first { it.id == "g2" })
+        assertEquals("phone 2", File(phone, "two/x").readText())
+
+        // Another device uploads while this one is working
+        var calls = 0
+        cloud.beforeUpload = { if (++calls == 1) otherDevice("pc 2") }
+        val before = cloud.uploads
+        val e = runCatching { go() }.exceptionOrNull()
+        assertTrue("$e", e is Trouble)
+        assertEquals(before, cloud.uploads)
+        cloud.beforeUpload = {}
+
+        // A missing save folder never wipes the backup
+        phone.deleteRecursively()
+        assertEquals(2, go().downloaded.size)
+        assertEquals("pc 2", File(phone, "two/x").readText())
+
+        File(phone, "new").mkdirs(); File(phone, "new/n.sav").writeText("n")
+        val id = sync.addGame("Brand New", listOf(File(phone, "new").path))
+        assertEquals(listOf("Brand New"), sync.sync(listOf(id)) {}.uploaded)
+        assertEquals(setOf("g1", "g2", id), SaveZip(cloud.main).gameIds)
+    }
+
+    private fun open() {
+        app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName)!!
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+    }
+    private fun see(text: String, ms: Long = 15000) = assertNotNull("\"$text\" isn't on screen", ui.wait(Until.findObject(By.textContains(text)), ms))
+    private fun tap(text: String) { see(text); ui.findObject(By.textContains(text)).click(); ui.waitForIdle() }
+
+    @Test fun b_steamAnswers() {
+        open()
+        tap("Sign in with the Steam app")
+        see("Approve in the Steam app", 60000)
+        Log.i("SaveScumTest", "Steam gave a sign-in link")
+        tap("Cancel")
+        see("Or use your password")
+    }
+
+    @Test fun c_screens() {
+        val cloud = File(app.filesDir, "cloud").apply { mkdirs() }
+        pc(File(cloud, "saves.zip"))
+        File(phone, "saves").mkdirs()
+        File(phone, "saves/a.sav").writeText("x")
+        // A made-up token, so Steam is out of reach: keep the phone offline for this one
+        ui.executeShellCommand("svc wifi disable"); ui.executeShellCommand("svc data disable")
+        try {
+            Thread.sleep(3000)
+            Store(app).account = Account("someone", "not-real")
+            open()
+            see("OK", 90000); tap("OK")
+            see("Not set up here")
+            tap("Moon: Harbour")
+            see("Where it saves on this phone")
+            tap("Choose the folder for \"Saves\"")
+            tap("TestGame"); tap("saves"); see("a.sav")
+            tap("Use this folder")
+            see("${phone.path}/saves")
+            tap("Choose the app that plays it")
+            see("Which app plays it?"); see("com.")
+            ui.pressBack(); see("Where it saves on this phone")
+            ui.pressBack(); see("Sync all games"); see("Not synced yet")
+            assertEquals(listOf(Place("Saves", "${phone.path}/saves")), Store(app).link("g1").places)
+        } finally {
+            ui.executeShellCommand("svc wifi enable"); ui.executeShellCommand("svc data enable")
+        }
+    }
+}

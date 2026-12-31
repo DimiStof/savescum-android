@@ -39,7 +39,7 @@ class Outcome {
 }
 
 /** Ties the phone's saves, the cloud backup and the PC's game list together. */
-class Sync(private val context: Context, private val store: Store) {
+class Sync(private val context: Context, private val store: Store, private val cloud: Cloud = Steam) {
     private val dir = File(context.filesDir, "cloud").apply { mkdirs() }
     private val saves = File(dir, "saves.zip")
     private val library = File(dir, "library.zip")
@@ -54,7 +54,7 @@ class Sync(private val context: Context, private val store: Store) {
     private suspend fun refreshLocked(say: (String) -> Unit): CloudFile {
         val account = store.account ?: throw Trouble("Sign in to Steam first.", signedOut = true)
         say("Checking Steam Cloud…")
-        val files = Steam.list(account, store.hostApp)
+        val files = cloud.list(account, store.hostApp)
         val main = files.firstOrNull { Rules.saveFile(it.name) != null } ?: throw Trouble(
             "There's no SaveScum backup in ${store.hostName}'s cloud. On your PC, back up a game, then open and close SaveScum " +
                 "through Steam. Also check that both use the same Steam game.")
@@ -72,7 +72,7 @@ class Sync(private val context: Context, private val store: Store) {
     }
 
     private suspend fun fetch(account: Account, from: CloudFile, to: File) {
-        if (!to.exists() || SaveZip.sha1(to) != from.sha) Steam.download(account, store.hostApp, from, to)
+        if (!to.exists() || SaveZip.sha1(to) != from.sha) cloud.download(account, store.hostApp, from, to)
     }
 
     private fun libraryJson(): JSONObject? = runCatching {
@@ -141,17 +141,17 @@ class Sync(private val context: Context, private val store: Store) {
             try {
                 val files = Rules.localFiles(link.places)
                 val phone = Rules.state(files.mapValues { SaveZip.sha1(it.value) })
-                val cloud = Rules.state(zip.hashes(game.id, roots))
-                var move = Rules.decide(phone, cloud, link.lastPhone, link.lastCloud)
+                val there = Rules.state(zip.hashes(game.id, roots))
+                var move = Rules.decide(phone, there, link.lastPhone, link.lastCloud)
                 when (choices[game.id]) {
-                    Keep.PHONE -> if (phone.isNotEmpty() && phone != cloud) move = Move.UPLOAD
-                    Keep.CLOUD -> if (cloud.isNotEmpty() && phone != cloud) move = Move.DOWNLOAD
+                    Keep.PHONE -> if (phone.isNotEmpty() && phone != there) move = Move.UPLOAD
+                    Keep.CLOUD -> if (there.isNotEmpty() && phone != there) move = Move.DOWNLOAD
                     null -> Unit
                 }
                 when (move) {
                     Move.NOTHING -> out.problems += "${game.name} has no saves here or in the cloud yet."
                     Move.SAME -> {
-                        done(game, link.lastPhone?.takeIf { it == phone } ?: phone, cloud)
+                        done(game, link.lastPhone?.takeIf { it == phone } ?: phone, there)
                         out.same += game.name
                     }
                     Move.ASK -> out.ask += game
@@ -161,7 +161,7 @@ class Sync(private val context: Context, private val store: Store) {
                         for (item in zip.items(game.id)) {
                             Rules.target(link.places, item.name.substringAfter('/'))?.let { zip.extract(item, it) }
                         }
-                        done(game, Rules.state(Rules.localFiles(link.places).mapValues { SaveZip.sha1(it.value) }), cloud)
+                        done(game, Rules.state(Rules.localFiles(link.places).mapValues { SaveZip.sha1(it.value) }), there)
                         out.downloaded += game.name
                     }
                     Move.UPLOAD -> {
@@ -183,12 +183,12 @@ class Sync(private val context: Context, private val store: Store) {
         if (sending.isNotEmpty()) {
             val account = store.account!!
             // Another device may have uploaded while we were working
-            val latest = Steam.list(account, store.hostApp).firstOrNull { it.name == remote.name }
+            val latest = cloud.list(account, store.hostApp).firstOrNull { it.name == remote.name }
             if (latest?.sha != remote.sha) throw Trouble("Another device just changed the backup. Sync again.")
             say("Uploading to Steam…")
             val upload = linkedMapOf(remote.name to current)
             libraryWith(sending.mapValues { it.value.first })?.let { upload[Rules.companion(remote.name, "library")] = it }
-            Steam.upload(account, store.hostApp, upload)
+            cloud.upload(account, store.hostApp, upload)
             current.copyTo(saves, overwrite = true)
             for ((id, s) in sending) {
                 store.setLink(id, store.link(id).copy(lastPhone = s.second, lastCloud = s.third, synced = System.currentTimeMillis()))
