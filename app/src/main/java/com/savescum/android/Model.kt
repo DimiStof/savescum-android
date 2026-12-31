@@ -38,6 +38,11 @@ class Model(app: Application) : AndroidViewModel(app) {
     var note by mutableStateOf<String?>(null)
     val asking = mutableStateListOf<Game>()
 
+    var hidden by mutableStateOf(store.hidden)
+        private set
+    /** Looking at the hidden games instead of the others. */
+    var showHidden by mutableStateOf(false)
+
     // sign-in
     var link by mutableStateOf<String?>(null)
     var approve by mutableStateOf(false)
@@ -170,6 +175,15 @@ class Model(app: Application) : AndroidViewModel(app) {
             go(Screen.Detail(id))
             if (store.link(id).places.isEmpty()) note = "This game is already in the cloud. Choose where it saves on this phone"
         }
+    }
+
+    fun hide(ids: Collection<String>, hide: Boolean = true) {
+        if (ids.isEmpty()) return
+        hidden = if (hide) hidden + ids else hidden - ids.toSet()
+        store.hidden = hidden
+        if (hidden.isEmpty()) showHidden = false
+        val what = if (ids.size == 1) game(ids.first())?.name ?: "1 game" else "${ids.size} games"
+        note = if (hide) "Hid $what. To see hidden games, open the menu" else "$what is back in your list"
     }
 
     /** Takes a phone-only game off the list, or unlinks one that's in the cloud. */

@@ -9,6 +9,8 @@ Syncs game saves on your phone with SaveScum on PC and Steam Deck, through your 
 
 Ticks set on the PC (which files in a folder to back up) are followed here too.
 
+Hold a game to hide it on this phone. Hidden games are in the menu.
+
 A sync only replaces a save that hasn't changed since the last one. If both sides changed, it asks.
 Replaced saves are kept under **Older copies**.
 

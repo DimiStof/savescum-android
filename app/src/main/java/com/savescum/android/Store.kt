@@ -60,6 +60,11 @@ class Store(context: Context) {
         get() = json.optString("playing").ifEmpty { null }
         set(v) { json.put("playing", v ?: ""); save() }
 
+    /** Games left out of the list on this phone, such as ones that only run on a PC. */
+    var hidden: Set<String>
+        get() = json.optJSONArray("hidden")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        set(v) { json.put("hidden", JSONArray(v.toList())); save() }
+
     var account: Account?
         get() = runCatching {
             Account(json.getString("account"), unlock(json.getString("token")))

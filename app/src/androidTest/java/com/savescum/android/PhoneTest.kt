@@ -172,6 +172,22 @@ class PhoneTest {
             ui.pressBack(); see("Where it saves on this phone")
             ui.pressBack(); see("Sync all games"); see("Not synced yet")
             assertEquals(listOf(Place("Saves", "${phone.path}/saves")), Store(app).link("g1").places)
+
+            // Hiding: hold a game, then find it again
+            ui.findObject(By.text("Two").clazz("android.widget.TextView")).longClick()
+            tap("Hide")
+            assertTrue(ui.wait(Until.gone(By.text("Two")), 15000))
+            assertEquals(setOf("g2"), Store(app).hidden)
+            ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
+            shot("6menu")
+            tap("Hidden games (1)")
+            see("These aren't synced"); see("Two")
+            shot("7hidden")
+            tap("Two"); see("Where it saves")
+            ui.swipe(500, 1900, 500, 500, 20)
+            tap("Unhide this game")
+            see("Moon: Harbour"); see("Two")
+            assertEquals(emptySet<String>(), Store(app).hidden)
         } finally {
             ui.executeShellCommand("svc wifi enable"); ui.executeShellCommand("svc data enable")
         }

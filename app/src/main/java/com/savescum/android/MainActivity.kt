@@ -20,7 +20,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -71,6 +73,7 @@ private val Colors = darkColorScheme(primary = Accent, onPrimary = Color.White, 
     onSurfaceVariant = Dim, onBackground = Color(0xFFF0F0FA), outline = Color(0xFF55527F), secondaryContainer = Color(0xFF35315F),
     onSecondaryContainer = Color.White)
 
+@OptIn(ExperimentalFoundationApi::class)
 class MainActivity : ComponentActivity() {
     private val m: Model by viewModels()
     private var canReadFiles by mutableStateOf(false)
@@ -232,18 +235,26 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         var menu by remember { mutableStateOf(false) }
-        val linked = m.games.filter { it.link.places.isNotEmpty() }
+        val games = m.games.filter { (it.id in m.hidden) == m.showHidden }
+        val linked = if (m.showHidden) emptyList() else games.filter { it.link.places.isNotEmpty() }
+        val notSetUp = if (m.showHidden) emptyList() else games.filter { it.link.places.isEmpty() }
+        val hiddenCount = m.games.count { it.id in m.hidden }
+        BackHandler(m.showHidden) { m.showHidden = false }
         LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("SaveScum", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text(if (m.showHidden) "Hidden games" else "SaveScum", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                         IconButton({ m.refresh() }) { Icon(Icons.Default.Refresh, "Check the cloud") }
                         Box {
                             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
                             DropdownMenu(menu, { menu = false }) {
                                 DropdownMenuItem({ Text("Add a game from this phone") }, { menu = false; startAdd() })
+                                if (notSetUp.isNotEmpty()) DropdownMenuItem({ Text("Hide games not set up here (${notSetUp.size})") },
+                                    { menu = false; m.hide(notSetUp.map { it.id }) })
+                                if (m.showHidden) DropdownMenuItem({ Text("Back to my games") }, { menu = false; m.showHidden = false })
+                                else if (hiddenCount > 0) DropdownMenuItem({ Text("Hidden games ($hiddenCount)") }, { menu = false; m.showHidden = true })
                                 DropdownMenuItem({ Text("Steam game to use: ${m.store.hostName}") }, { menu = false; m.go(Screen.Host) })
                                 DropdownMenuItem({ Text("Sign out of Steam") }, { menu = false; m.signOut() })
                             }
@@ -259,20 +270,39 @@ class MainActivity : ComponentActivity() {
                     }
                     if (linked.isNotEmpty()) Button({ m.sync(linked.map { it.id }) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = canReadFiles) {
                         Icon(Icons.Default.Sync, null); Spacer(Modifier.width(8.dp)); Text("Sync all games")
-                    } else if (m.games.isNotEmpty()) Text("Tap a game to choose where it saves on this phone.", color = Dim)
+                    } else if (m.showHidden) Text("These aren't synced. Hold one to put it back.", color = Dim)
+                    else if (games.isNotEmpty()) Text("Tap a game to choose where it saves on this phone, or hold it to hide it.", color = Dim)
                 }
             }
-            items(m.games, key = { it.id }) { Tile(it) }
+            items(games, key = { it.id }) { Tile(it) }
+            if (m.games.isNotEmpty() && games.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(if (m.showHidden) "No hidden games." else "All your games are hidden. Open the menu to see them.",
+                    Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
+            }
             if (m.games.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("No games yet. Back up a game with SaveScum on your PC, then check the cloud here.\n\nThe Steam game to use must match " +
                     "your PC. It's set to ${m.store.hostName}.", Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
             }
         }
         AddDialog()
+        held?.let { HoldDialog(it) }
+    }
+
+    private var held by mutableStateOf<Game?>(null)
+
+    @Composable
+    private fun HoldDialog(g: Game) {
+        val gone = g.id in m.hidden
+        AlertDialog({ held = null }, title = { Text(g.name) },
+            text = { Text(if (gone) "Put this game back in your list?" else "Hide this game on this phone? It stays on your PC and in the cloud" +
+                (if (g.link.places.isEmpty()) "." else ", but this phone stops syncing it.")) },
+            confirmButton = { TextButton({ held = null; m.hide(listOf(g.id), !gone) }) { Text(if (gone) "Unhide" else "Hide") } },
+            dismissButton = { TextButton({ held = null }) { Text("Cancel") } })
     }
 
     @Composable
-    private fun Tile(g: Game) = Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable { m.go(Screen.Detail(g.id)) }) {
+    private fun Tile(g: Game) = Column(Modifier.clip(RoundedCornerShape(14.dp))
+        .combinedClickable(onLongClickLabel = "Hide or show", onLongClick = { held = g }) { m.go(Screen.Detail(g.id)) }) {
         Art(g, Modifier.fillMaxWidth().aspectRatio(2 / 3f))
         Text(g.name, Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(status(g), Modifier.padding(start = 4.dp, bottom = 6.dp), color = if (g.link.places.isEmpty()) Warn else Dim, fontSize = 13.sp, maxLines = 1,
@@ -387,6 +417,8 @@ class MainActivity : ComponentActivity() {
         Option(Icons.Default.Apps, if (g.link.app.isEmpty()) "Choose the app that plays it" else "App: ${appName(g.link.app)}", "Adds a Play button that syncs for you") { m.go(Screen.Apps(g.id)) }
         Option(Icons.Default.History, "Older copies", "Saves that a sync replaced on this phone", on = ready) { m.go(Screen.Copies(g.id)) }
         if (g.link.places.isNotEmpty()) Option(Icons.Default.LinkOff, "Remove from this phone", "Stops syncing it here. No saves are deleted") { m.forget(g.id) }
+        if (g.id in m.hidden) Option(Icons.Default.Visibility, "Unhide this game", "Puts it back in your list") { m.hide(listOf(g.id), false); m.back() }
+        else Option(Icons.Default.VisibilityOff, "Hide this game", "For games you don't play on this phone. Nothing is deleted") { m.hide(listOf(g.id)); m.back() }
         Spacer(Modifier.height(24.dp))
     }
 
