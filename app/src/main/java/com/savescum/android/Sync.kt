@@ -27,6 +27,7 @@ data class Game(
     val saved: String,
     val roots: List<String>,
     val link: Link,
+    val ticks: Map<String, Map<String, Boolean>> = emptyMap(),
 )
 
 /** What happened to each game in a sync. */
@@ -102,12 +103,18 @@ class Sync(private val context: Context, private val store: Store, private val c
                     saved = manifest?.optString("saved").orEmpty(),
                     roots = zip.roots(id),
                     link = link,
+                    ticks = ticks(entry?.optJSONObject("choices")),
                 )
             }.sortedWith(compareBy({ it.link.places.isEmpty() }, { it.name.lowercase() }))
         } finally {
             pictures?.close()
         }
     }
+
+    private fun ticks(o: JSONObject?) = o?.keys()?.asSequence()?.associateWith { root ->
+        val inside = o.getJSONObject(root)
+        inside.keys().asSequence().associateWith { inside.getBoolean(it) }
+    } ?: emptyMap()
 
     private fun picture(names: JSONObject?, pictures: ZipFile?): File? {
         val name = names?.let { n -> listOf("box_art", "art_square", "art_wide").firstNotNullOfOrNull { n.optString(it).ifEmpty { null } } }
@@ -139,9 +146,9 @@ class Sync(private val context: Context, private val store: Store, private val c
             val link = game.link
             val roots = link.places.map { it.root }
             try {
-                val files = Rules.localFiles(link.places)
+                val files = Rules.localFiles(link.places, game.ticks)
                 val phone = Rules.state(files.mapValues { SaveZip.sha1(it.value) })
-                val there = Rules.state(zip.hashes(game.id, roots))
+                val there = Rules.state(zip.hashes(game.id, roots).filterKeys { Rules.ticked(game.ticks, it) })
                 var move = Rules.decide(phone, there, link.lastPhone, link.lastCloud)
                 when (choices[game.id]) {
                     Keep.PHONE -> if (phone.isNotEmpty() && phone != there) move = Move.UPLOAD
@@ -159,9 +166,10 @@ class Sync(private val context: Context, private val store: Store, private val c
                         say("Restoring ${game.name}…")
                         if (files.isNotEmpty()) backUp(game.name, files)
                         for (item in zip.items(game.id)) {
-                            Rules.target(link.places, item.name.substringAfter('/'))?.let { zip.extract(item, it) }
+                            val inside = item.name.substringAfter('/')
+                            if (Rules.ticked(game.ticks, inside)) Rules.target(link.places, inside)?.let { zip.extract(item, it) }
                         }
-                        done(game, Rules.state(Rules.localFiles(link.places).mapValues { SaveZip.sha1(it.value) }), there)
+                        done(game, Rules.state(Rules.localFiles(link.places, game.ticks).mapValues { SaveZip.sha1(it.value) }), there)
                         out.downloaded += game.name
                     }
                     Move.UPLOAD -> {
@@ -241,7 +249,7 @@ class Sync(private val context: Context, private val store: Store, private val c
         File(backups, name.replace(Regex("[^A-Za-z0-9 _-]"), "_")).listFiles()?.sortedByDescending { it.name } ?: emptyList()
 
     fun restoreCopy(copy: File, game: Game) {
-        val files = Rules.localFiles(game.link.places)
+        val files = Rules.localFiles(game.link.places, game.ticks)
         val bytes = copy.readBytes()                 // read first: making a new copy may delete the oldest
         if (files.isNotEmpty()) backUp(game.name, files)
         java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->

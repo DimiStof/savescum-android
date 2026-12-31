@@ -102,6 +102,13 @@ class PhoneTest {
         assertEquals(before, cloud.uploads)
         cloud.beforeUpload = {}
 
+        // Moves off the old default once, and only once
+        assertEquals(1110960, store.hostApp)
+        File(app.filesDir, "state.json").let { f -> f.writeText(f.readText().replace("\"leftJustCause\":true", "\"host\":6880")) }
+        assertEquals("Cosmoteer Demo", Store(app).hostName)
+        Store(app).hostApp = 6880
+        assertEquals(6880, Store(app).hostApp)
+
         // A missing save folder never wipes the backup
         phone.deleteRecursively()
         assertEquals(2, go().downloaded.size)

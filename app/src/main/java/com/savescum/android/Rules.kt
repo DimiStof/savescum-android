@@ -29,8 +29,22 @@ object Rules {
         else -> Move.ASK
     }
 
+    /**
+     * Whether a file is ticked for backup on the PC. Ticks are {save location: {path inside it: on or off}},
+     * and anything not listed follows the closest folder above it that is.
+     */
+    fun ticked(ticks: Map<String, Map<String, Boolean>>, path: String): Boolean {
+        val inside = ticks[path.substringBefore('/')] ?: return true
+        var rel = path.substringAfter('/', "")
+        while (rel.isNotEmpty()) {
+            inside[rel]?.let { return it }
+            rel = rel.substringBeforeLast('/', "")
+        }
+        return inside[""] ?: true
+    }
+
     /** Files on the phone for these places: path in the backup (after the game id) to file. */
-    fun localFiles(places: List<Place>): Map<String, File> {
+    fun localFiles(places: List<Place>, ticks: Map<String, Map<String, Boolean>> = emptyMap()): Map<String, File> {
         val out = linkedMapOf<String, File>()
         for (p in places) {
             val f = File(p.path)
@@ -38,7 +52,7 @@ object Rules {
             else f.walkTopDown().filter { it.isFile && !it.name.endsWith(".savescum") }.sortedBy { it.path }
                 .forEach { out["${p.root}/${it.relativeTo(f).invariantSeparatorsPath}"] = it }
         }
-        return out
+        return out.filterKeys { ticked(ticks, it) }
     }
 
     /** Where a file from the backup belongs on the phone, or null if it isn't one of ours or is unsafe. */

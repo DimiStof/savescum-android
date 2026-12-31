@@ -59,6 +59,17 @@ class SyncTest {
         assertEquals(Move.SAME, d("a+", "a", "a+", "a"))       // extra files on the phone stay put
     }
 
+    @Test fun followsTicks() {
+        val t = mapOf("s" to mapOf("ps3" to false, "ps3/home/savedata" to true, "ps2/a.txt" to false))
+        fun on(p: String) = Rules.ticked(t, p)
+        assertTrue(on("s/ps2/card") && on("s/new") && on("other/ps3/x") && on("s/ps3/home/savedata/A/S"))
+        assertTrue(!on("s/ps3/game/x") && !on("s/ps3") && !on("s/ps2/a.txt") && !on("s/ps3/home/savedata2"))
+        assertTrue(!Rules.ticked(mapOf("s" to mapOf("" to false, "b" to true)), "s/a") && Rules.ticked(mapOf("s" to mapOf("" to false, "b" to true)), "s/b/c"))
+        val dir = tmp.newFolder("s")
+        listOf("ps3/game/x", "ps3/home/savedata/y", "ps2/card").forEach { File(dir, it).apply { parentFile!!.mkdirs(); writeText("1") } }
+        assertEquals(setOf("s/ps3/home/savedata/y", "s/ps2/card"), Rules.localFiles(listOf(Place("s", dir.path)), t).keys)
+    }
+
     @Test fun names() {
         val n = "%WinMyDocuments%JustCause/Saves/JCSaves/cloudsave.dat"
         assertEquals("%WinMyDocuments%JustCause/Saves/JCSaves/cloudlibrary.dat", Rules.companion(n, "library"))

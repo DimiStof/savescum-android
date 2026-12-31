@@ -34,12 +34,25 @@ class Store(context: Context) {
         part.renameTo(file)
     }
 
+    init {
+        // The default used to be Just Cause. Move over once, and it can still be picked again
+        if (!json.has("leftJustCause")) {
+            json.put("leftJustCause", true)
+            if (json.optInt("host", 6880) == 6880) {
+                json.remove("host")
+                json.remove("hostName")
+                forgetSyncs()
+            }
+            save()
+        }
+    }
+
     var hostApp: Int
-        get() = json.optInt("host", 6880)
+        get() = json.optInt("host", 1110960)
         set(v) { json.put("host", v); save() }
 
     var hostName: String
-        get() = json.optString("hostName", "Just Cause")
+        get() = json.optString("hostName", "Cosmoteer Demo")
         set(v) { json.put("hostName", v); save() }
 
     /** The game that was started from here, to back up when the user comes back, even if Android closed us meanwhile. */

@@ -7,6 +7,8 @@ Syncs game saves on your phone with SaveScum on PC and Steam Deck, through your 
 3. Under the menu, check that **Steam game to use** matches your PC.
 4. Tap a game, choose where it saves on this phone, then **Sync now**.
 
+Ticks set on the PC (which files in a folder to back up) are followed here too.
+
 A sync only replaces a save that hasn't changed since the last one. If both sides changed, it asks.
 Replaced saves are kept under **Older copies**.
 
