@@ -1,0 +1,219 @@
+package com.savescum.android
+
+import android.app.Application
+import android.content.Intent
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+sealed interface Screen {
+    data object SignIn : Screen
+    data object Home : Screen
+    data object Host : Screen
+    data class Detail(val id: String) : Screen
+    data class Copies(val id: String) : Screen
+    data class Apps(val id: String) : Screen
+    /** Choosing files or a folder. [single] means the save is one file. */
+    data class Pick(val title: String, val single: Boolean, val start: String?, val done: (List<String>) -> Unit) : Screen
+}
+
+class Model(app: Application) : AndroidViewModel(app) {
+    val store = Store(app)
+    val sync = Sync(app, store)
+
+    val stack = mutableStateListOf<Screen>(if (store.account == null) Screen.SignIn else Screen.Home)
+    var games by mutableStateOf<List<Game>>(emptyList())
+    var busy by mutableStateOf<String?>(null)
+    var message by mutableStateOf<Pair<String, String>?>(null)
+    var note by mutableStateOf<String?>(null)
+    val asking = mutableStateListOf<Game>()
+
+    // sign-in
+    var link by mutableStateOf<String?>(null)
+    var approve by mutableStateOf(false)
+    var code by mutableStateOf<Steam.CodeRequest?>(null)
+    private var signIn: Job? = null
+
+    /** The game we started, to back up when the user comes back. */
+    private var playing: String? = null
+
+    init {
+        viewModelScope.launch { games = sync.games() }
+        if (store.account != null) refresh()
+    }
+
+    fun go(s: Screen) { stack.add(s) }
+    fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    fun game(id: String) = games.firstOrNull { it.id == id }
+
+    private fun work(first: String, quiet: Boolean = false, block: suspend () -> Unit) {
+        if (busy != null) return
+        busy = first
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Trouble) {
+                if (e.signedOut) signOut()
+                if (quiet && !e.signedOut) note = e.message else message = "That didn't work" to e.message!!
+            } catch (e: Exception) {
+                Log.e("SaveScum", "work", e)
+                message = "Something went wrong" to (e.message ?: e.javaClass.simpleName)
+            } finally {
+                busy = null
+                games = sync.games()
+            }
+        }
+    }
+
+    fun refresh() = work("Checking Steam Cloud…") { sync.refresh { busy = it } }
+
+    fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), after: () -> Unit = {}) = work("Checking Steam Cloud…") {
+        val r = sync.sync(ids, choices) { busy = it }
+        asking.clear()
+        asking.addAll(r.ask)
+        if (r.problems.isNotEmpty()) message = "Not everything synced" to r.problems.joinToString("\n\n")
+        else if (r.ask.isEmpty()) {
+            note = listOfNotNull(
+                r.downloaded.size.takeIf { it > 0 }?.let { "Restored $it game${if (it == 1) "" else "s"}" },
+                r.uploaded.size.takeIf { it > 0 }?.let { "Backed up $it game${if (it == 1) "" else "s"}" },
+            ).joinToString(". ").ifEmpty { "Everything is up to date" }
+            after()
+        }
+    }
+
+    fun answer(game: Game, keep: Keep) {
+        asking.remove(game)
+        sync(listOf(game.id), mapOf(game.id to keep))
+    }
+
+    // ── Sign-in ──
+
+    fun signInByLink() = startSignIn { Steam.signInByLink { link = it } }
+
+    fun signInByPassword(name: String, password: String) =
+        startSignIn { Steam.signInByPassword(name, password, { approve = true }, { approve = false; code = it }) }
+
+    private fun startSignIn(block: suspend () -> Account) {
+        signIn?.cancel()
+        link = null; approve = false; code = null
+        signIn = viewModelScope.launch {
+            try {
+                val account = block()
+                withContext(Dispatchers.IO) { store.account = account }
+                stack.clear()
+                stack.add(Screen.Home)
+                refresh()
+            } catch (e: Trouble) {
+                message = "Sign-in" to e.message!!
+            } finally {
+                link = null; approve = false; code = null
+            }
+        }
+    }
+
+    fun stopSignIn() {
+        signIn?.cancel()
+        link = null; approve = false; code = null
+    }
+
+    fun signOut() {
+        store.account = null
+        viewModelScope.launch { Steam.disconnect() }
+        stack.clear()
+        stack.add(Screen.SignIn)
+    }
+
+    // ── Choices ──
+
+    fun setHost(app: Int, name: String) {
+        if (app != store.hostApp) store.forgetSyncs()
+        store.hostApp = app
+        store.hostName = name
+        back()
+        refresh()
+    }
+
+    fun setPlace(id: String, root: String, path: String) {
+        val l = store.link(id)
+        // A save that is one file goes inside the folder if a folder was chosen
+        val target = if (sync.isSingleFile(id, root) && File(path).isDirectory) File(path, root).path else path
+        val all = game(id)?.roots.orEmpty()
+        val places = (l.places.filter { it.root != root } + Place(root, target)).sortedBy { all.indexOf(it.root) }
+        store.setLink(id, l.copy(places = places, lastPhone = null, lastCloud = null, name = game(id)?.name.orEmpty()))
+        reload()
+    }
+
+    fun removePlace(id: String, root: String) {
+        val l = store.link(id)
+        store.setLink(id, l.copy(places = l.places.filter { it.root != root }, lastPhone = null, lastCloud = null))
+        reload()
+    }
+
+    fun setApp(id: String, pkg: String) {
+        store.setLink(id, store.link(id).copy(app = pkg))
+        reload()
+    }
+
+    fun addGame(name: String, paths: List<String>) {
+        val id = sync.addGame(name.trim(), paths)
+        viewModelScope.launch {
+            games = sync.games()
+            go(Screen.Detail(id))
+            if (store.link(id).places.isEmpty()) note = "This game is already in the cloud. Choose where it saves on this phone"
+        }
+    }
+
+    /** Takes a phone-only game off the list, or unlinks one that's in the cloud. */
+    fun forget(id: String) {
+        store.setLink(id, null)
+        back()
+        reload()
+    }
+
+    fun restoreCopy(copy: File, game: Game) = work("Restoring…") {
+        withContext(Dispatchers.IO) { sync.restoreCopy(copy, game) }
+        note = "Restored. Sync to send it to the cloud"
+        back()
+    }
+
+    private fun reload() { viewModelScope.launch { games = sync.games() } }
+
+    // ── Playing ──
+
+    /** Gets the newest save, starts the game, and backs up when the user returns. */
+    fun play(game: Game) {
+        val pm = getApplication<Application>().packageManager
+        val intent = pm.getLaunchIntentForPackage(game.link.app)
+        if (intent == null) {
+            message = "Can't open it" to "That app isn't installed any more. Choose it again."
+            return
+        }
+        sync(listOf(game.id)) {
+            playing = game.id
+            getApplication<Application>().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    private var left = false
+    fun paused() { left = playing != null }
+    fun resumed() {
+        val id = playing
+        if (left && id != null) {
+            playing = null
+            left = false
+            sync(listOf(id))
+        }
+    }
+}

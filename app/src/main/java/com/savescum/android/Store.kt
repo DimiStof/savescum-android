@@ -1,0 +1,97 @@
+package com.savescum.android
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** What this phone knows about one game. */
+data class Link(
+    val places: List<Place> = emptyList(),
+    val lastPhone: String? = null,
+    val lastCloud: String? = null,
+    val synced: Long = 0,
+    val app: String = "",
+    val name: String = "",
+)
+
+/** Settings, saved as one small file in the app's private storage. */
+class Store(context: Context) {
+    private val file = File(context.filesDir, "state.json")
+    private val json = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+
+    @Synchronized private fun save() {
+        val part = File(file.path + ".part")
+        part.writeText(json.toString())
+        part.renameTo(file)
+    }
+
+    var hostApp: Int
+        get() = json.optInt("host", 6880)
+        set(v) { json.put("host", v); save() }
+
+    var hostName: String
+        get() = json.optString("hostName", "Just Cause")
+        set(v) { json.put("hostName", v); save() }
+
+    var account: Account?
+        get() = runCatching {
+            Account(json.getString("account"), unlock(json.getString("token")))
+        }.getOrNull()
+        set(v) {
+            if (v == null) { json.remove("account"); json.remove("token") }
+            else json.put("account", v.name).put("token", lock(v.token))
+            save()
+        }
+
+    fun link(game: String): Link {
+        val o = json.optJSONObject("games")?.optJSONObject(game) ?: return Link()
+        val p = o.optJSONArray("places") ?: JSONArray()
+        return Link((0 until p.length()).map { p.getJSONObject(it) }.map { Place(it.getString("root"), it.getString("path")) },
+            o.optString("lastPhone").takeIf { o.has("lastPhone") }, o.optString("lastCloud").takeIf { o.has("lastCloud") },
+            o.optLong("synced"), o.optString("app"), o.optString("name"))
+    }
+
+    fun setLink(game: String, l: Link?) {
+        val all = json.optJSONObject("games") ?: JSONObject().also { json.put("games", it) }
+        if (l == null) all.remove(game) else all.put(game, JSONObject()
+            .put("places", JSONArray(l.places.map { JSONObject().put("root", it.root).put("path", it.path) }))
+            .put("lastPhone", l.lastPhone).put("lastCloud", l.lastCloud).put("synced", l.synced)
+            .put("app", l.app).put("name", l.name))
+        save()
+    }
+
+    val linkedGames: Set<String> get() = json.optJSONObject("games")?.keys()?.asSequence()?.toSet() ?: emptySet()
+
+    /** Another cloud game holds a different backup, so "last sync" no longer means anything. */
+    fun forgetSyncs() = linkedGames.forEach { setLink(it, link(it).copy(lastPhone = null, lastCloud = null)) }
+
+    // The Steam token is encrypted with a key that never leaves this phone's secure storage
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey("savescum", null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder("savescum", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+
+    private fun lock(text: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        return Base64.encodeToString(c.iv + c.doFinal(text.toByteArray()), Base64.NO_WRAP)
+    }
+
+    private fun unlock(text: String): String {
+        val raw = Base64.decode(text, Base64.NO_WRAP)
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, 12)) }
+        return c.doFinal(raw, 12, raw.size - 12).decodeToString()
+    }
+}

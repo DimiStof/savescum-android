@@ -1,0 +1,39 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Test the save format and sync rules
+        run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Check the PC program's zip reader accepts the phone's file
+        run: |
+          python3 - <<'P'
+          import json, zipfile
+          z = zipfile.ZipFile("app/build/from_phone.dat")
+          assert z.testzip() is None
+          m = json.loads(z.read("savescum.json"))
+          assert m["g1"]["roots"] == ["Saves", "Saves~2", "one.sav"] and m["g2"]["name"] == "Two"
+          assert z.read("g1/Saves/deep/\u00e9 b.sav") == b"from phone", z.namelist()
+          print(z.namelist(), [i.date_time for i in z.infolist()][:2])
+          P
+      - name: Build
+        run: gradle --no-daemon :app:assembleDebug
+      - run: mv app/build/outputs/apk/debug/app-debug.apk SaveScum.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: SaveScum-apk
+          path: SaveScum.apk
+          if-no-files-found: error
