@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -76,7 +77,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)      // light icons on our dark screens
+        enableEdgeToEdge(bars, bars)
         setContent {
             MaterialTheme(colorScheme = Colors) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B0B18), Color(0xFF1B1540))))) { Root() }
