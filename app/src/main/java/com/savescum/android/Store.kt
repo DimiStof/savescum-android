@@ -65,7 +65,7 @@ class Store(context: Context) {
         set(v) { json.put("sort", v); save() }
 
     var groupBy: String
-        get() = json.optString("groupBy")
+        get() = json.optString("groupBy").takeIf { it in Shelf.GROUPS }.orEmpty()
         set(v) { json.put("groupBy", v); save() }
 
     /** The user's own IDs for the other services. */

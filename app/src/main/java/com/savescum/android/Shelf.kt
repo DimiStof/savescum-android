@@ -1,8 +1,8 @@
 package com.savescum.android
 
-/** How the list of games is sorted and grouped. The groups and consoles come from the PC. */
+/** How the list of games is sorted and grouped. The groups come from the PC. */
 object Shelf {
-    val GROUPS = linkedMapOf("" to "Nothing", "mine" to "My groups", "console" to "Console")
+    val GROUPS = linkedMapOf("" to "Nothing", "mine" to "My groups")
     val SORTS = linkedMapOf("" to "Set up here first", "name" to "Name", "year" to "Release year", "played" to "Last played", "playtime" to "Most played", "backup" to "Last backup")
 
     /** One tile: a game, or a group of them when [name] isn't empty. */
@@ -14,14 +14,12 @@ object Shelf {
     /** For sorting by name: without The, and with 2 before 10. */
     fun titleKey(name: String) = name.trim().lowercase().replace(Regex("^(the|a|an)\\s+"), "").replace(Regex("\\d+")) { it.value.padStart(8, '0') }
 
-    fun groupOf(g: Game, by: String) = if (by == "console") g.console else g.group
-
     fun arrange(games: List<Game>, by: String, sort: String, open: String? = null): List<Entry> {
         val single = { list: List<Game> -> list.map { Entry("", listOf(it)) } }
         if (by.isEmpty()) return order(single(games), sort)
-        if (open != null) return order(single(games.filter { groupOf(it, by) == open }), sort)
-        val (loose, grouped) = games.partition { groupOf(it, by).isEmpty() }
-        return order(single(loose) + grouped.groupBy { groupOf(it, by) }.map { (name, list) -> Entry(name, order(single(list), sort).map { it.games[0] }) }, sort)
+        if (open != null) return order(single(games.filter { it.group == open }), sort)
+        val (loose, grouped) = games.partition { it.group.isEmpty() }
+        return order(single(loose) + grouped.groupBy { it.group }.map { (name, list) -> Entry(name, order(single(list), sort).map { it.games[0] }) }, sort)
     }
 
     private fun order(entries: List<Entry>, sort: String): List<Entry> {

@@ -33,7 +33,6 @@ data class Game(
     val hiddenOnPc: Boolean = false,
     val phoneHours: Double = 0.0,
     val group: String = "",
-    val console: String = "",
     val year: Int = 0,
     val lastPlayed: String = "",
 )
@@ -119,7 +118,7 @@ class Sync(private val context: Context, private val store: Store, private val f
         listed = files
         val main = files.firstOrNull { Rules.saveFile(it.name) != null } ?: throw Trouble(
             if (cloud is Service) "There's no SaveScum backup in the folder ${service(store.where).folderName} in your $label yet. On your PC, choose " +
-                "$label and the same folder under Keep backups in, then back up a game." else
+                "$label and the same folder under Keep Backups in..., then back up a game." else
             "There's no SaveScum backup in ${store.hostName}'s cloud. On your PC, back up a game, then open and close SaveScum " +
                 "through Steam. Also check that both use the same Steam game.")
         say("Getting your backup…")
@@ -173,8 +172,6 @@ class Sync(private val context: Context, private val store: Store, private val f
                     hiddenOnPc = entry?.optBoolean("hidden") == true,
                     phoneHours = playtime.seconds(id) / 3600.0,
                     group = entry?.optString("group").orEmpty(),
-                    // The PC works these out. A game that's only on this phone is an Android one
-                    console = entry?.optJSONObject("shelf")?.optString("console").orEmpty().ifEmpty { if (entry == null) "Android" else "" },
                     year = entry?.optJSONObject("shelf")?.optInt("year") ?: 0,
                     lastPlayed = maxOf(entry?.optString("last_played").orEmpty().replace("null", ""),
                         playtime.lastPlayed(id).takeIf { it > 0 }?.let { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(it)) }.orEmpty()),

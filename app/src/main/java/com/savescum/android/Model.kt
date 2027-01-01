@@ -63,12 +63,11 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun sortBy(key: String) { sort = key; store.sort = key }
     fun groupWith(key: String) { groupBy = key; store.groupBy = key; openGroup = null }
 
-    /** The button at the top: collapses games into your groups, then into consoles, then shows them all again. */
+    /** The button at the top: collapses games into your groups, or shows them all again. */
     fun nextGroup() {
-        val keys = Shelf.GROUPS.keys.filter { it != "mine" || games.any { g -> g.group.isNotEmpty() } }
-        val next = keys[(keys.indexOf(groupBy) + 1) % keys.size]
-        groupWith(next)
-        note = when (next) { "mine" -> "Showing your groups"; "console" -> "Grouped by console"; else -> "Showing every game" }
+        if (groupBy.isEmpty() && games.none { it.group.isNotEmpty() }) { message = "No groups yet" to "Make groups in SaveScum on your PC, and they appear here after the next sync."; return }
+        groupWith(if (groupBy.isEmpty()) "mine" else "")
+        note = if (groupBy.isEmpty()) "Showing every game" else "Showing your groups"
     }
 
     /** Looking at the hidden games instead of the others. */

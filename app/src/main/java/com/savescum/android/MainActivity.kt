@@ -311,7 +311,7 @@ class MainActivity : ComponentActivity() {
             }
             if (m.games.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("No games yet. Back up a game with SaveScum on your PC, then check the cloud here.\n\n" + if (m.where == "steam")
-                    "The Steam game to use must match your PC. It's set to ${m.store.hostName}." else "It looks in your ${Service.label(m.where)}. You can change that in Settings.", Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
+                    "The Steam Game to Use must match your PC. It's set to ${m.store.hostName}." else "It looks in your ${Service.label(m.where)}. You can change that in Settings.", Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
             }
         }
         AddDialog()
@@ -528,7 +528,7 @@ class MainActivity : ComponentActivity() {
     private fun SettingsPage() = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         m.changed
         Top("Settings")
-        Head("Keep backups in")
+        Head("Keep Backups in...")
         Text("Choose the same place as on your PC.", Modifier.padding(start = 4.dp, bottom = 4.dp), color = Dim, fontSize = 13.sp)
         for (key in listOf("steam") + Service.KEYS) {
             val s = if (key == "steam") null else m.sync.service(key)
@@ -548,8 +548,8 @@ class MainActivity : ComponentActivity() {
         Head(Service.label(m.where))
         if (m.where != "steam") ServiceOptions(m.sync.service(m.where))
         else {
-            Option(Icons.Default.SportsEsports, "Steam game to use", m.store.hostName) { m.go(Screen.Host) }
-            if (m.store.account != null) Option(Icons.Default.Logout, "Sign out of Steam", m.store.account?.name.orEmpty()) { m.signOut() }
+            Option(Icons.Default.SportsEsports, "Steam Game to Use", m.store.hostName) { m.go(Screen.Host) }
+            if (m.store.account != null) Option(Icons.Default.Logout, "Sign Out of Steam", m.store.account?.name.orEmpty()) { m.signOut() }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -559,14 +559,14 @@ class MainActivity : ComponentActivity() {
     private fun ServiceOptions(s: Service) {
         m.changed
         if (!s.signedIn) {
-            Option(Icons.Default.Login, "Sign in to ${s.label}", "Backups can't sync until you do", Warn) { m.go(Screen.Setup(s.key)) }
+            Option(Icons.Default.Login, "Sign In to ${s.label}", "Backups can't sync until you do", Warn) { m.go(Screen.Setup(s.key)) }
             return
         }
         LaunchedEffect(s.key, m.changed) { m.space = ""; m.checkSpace(s) { Formatter.formatShortFileSize(this@MainActivity, it) } }
         Option(Icons.Default.AccountCircle, "Account", s.who, click = null)
         Option(Icons.Default.Folder, "Folder", s.folderName.ifEmpty { "Choose the one your PC uses" }, if (s.folder.isEmpty()) Warn else Color.White) { m.go(Screen.Folders(s.key)) }
         if (m.space.isNotEmpty()) Option(Icons.Default.Storage, "Space", m.space, click = null)
-        Option(Icons.Default.Logout, "Sign out of ${s.label}", "Nothing in the cloud is deleted") { m.signOutService(s) }
+        Option(Icons.Default.Logout, "Sign Out of ${s.label}", "Nothing in the cloud is deleted") { m.signOutService(s) }
     }
 
     @Composable
@@ -585,7 +585,7 @@ class MainActivity : ComponentActivity() {
                 s.signedIn -> {
                     ServiceOptions(s)
                     Spacer(Modifier.height(12.dp))
-                    if (s.key != m.where) Button({ m.use(s.key) }, Modifier.fillMaxWidth(), enabled = s.ready) { Text("Keep backups in ${s.label}") }
+                    if (s.key != m.where) Button({ m.use(s.key) }, Modifier.fillMaxWidth(), enabled = s.ready) { Text("Keep Backups in ${s.label}") }
                 }
                 step?.code != null -> {
                     Text("Enter this code at ${step.url.substringAfter("//")}", color = Dim)
@@ -665,7 +665,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Trouble) { state = e.message!! }
         }
         LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(horizontal = 16.dp)) {
-            item { Top("Steam game to use") }
+            item { Top("Steam Game to Use") }
             item {
                 Text("Pick the same game as in SaveScum's settings on your PC. It's set to ${m.store.hostName}.", color = Dim)
                 Spacer(Modifier.height(12.dp))

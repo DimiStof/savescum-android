@@ -337,21 +337,16 @@ class PhoneTest {
 
             // Sorting and grouping
             ui.wait(Until.findObject(By.desc("Group games")), 5000).click()
-            see("Grouped by console")
+            see("No groups yet"); tap("OK")
             ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
-            tap("Sort and group"); see("Release year"); tap("Last played")
+            tap("Sort and group"); see("Release year"); tap("Last played"); tap("My groups")
             shot("sort1")
-            tap("Done"); see("1 game"); see("Android")
-            assertEquals("played" to "console", Store(app).sort to Store(app).groupBy)
-            shot("sort2")
-            tap("Android"); see("Moon: Harbour")
-            ui.pressBack(); see("1 game")
-            ui.wait(Until.findObject(By.desc("Group games")), 5000).click()
-            see("Moon: Harbour")
+            tap("Done"); see("Moon: Harbour")
+            assertEquals("played" to "mine", Store(app).sort to Store(app).groupBy)
 
             // Settings, and setting up another service
             ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
-            tap("Settings"); see("Keep backups in"); see("Steam game to use"); see("OneDrive")
+            tap("Settings"); see("Keep Backups in"); see("Steam Game to Use"); see("OneDrive")
             shot("settings1")
             tap("Google Drive"); see("Client secret"); see("How to get one, for free")
             shot("settings2")
@@ -361,8 +356,8 @@ class PhoneTest {
             tap("Sign in to Google Drive")
             see("Couldn't reach Google Drive", 60000)
             shot("settings3")
-            tap("OK"); ui.pressBack(); see("Keep backups in")
-            tap("Steam game to use"); see("Search by name")
+            tap("OK"); ui.pressBack(); see("Keep Backups in")
+            tap("Steam Game to Use"); see("Search by name")
         } finally {
             ui.executeShellCommand("svc wifi enable"); ui.executeShellCommand("svc data enable")
         }
