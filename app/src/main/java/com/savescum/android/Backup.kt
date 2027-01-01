@@ -24,7 +24,7 @@ class Backup(private val file: File) {
         else {
             val data = file.readBytes()
             if (data.size > 2 && data[0] == 'P'.code.toByte() && data[1] == 'K'.code.toByte()) throw Trouble(
-                "This backup is from an older SaveScum. Open the new version on your PC through Steam, close it again, then try here.")
+                "This backup is from an older SaveScum. Open the new version on your PC, close it again, then try here.")
             runCatching {
                 check(data.decodeToString(0, START.length) == START)
                 JSONObject(InflaterInputStream(data.inputStream(START.length, data.size - START.length)).readBytes().decodeToString())
@@ -163,8 +163,8 @@ class Backup(private val file: File) {
     companion object {
         const val START = "SaveScum2\n"
         const val PIECE = 16_000_000
-        const val MISSING = "Part of the backup is missing from Steam's cloud, so nothing was changed. " +
-            "Open SaveScum through Steam on the device that made it, and close it again."
+        const val MISSING = "Part of the backup is missing from the cloud, so nothing was changed. " +
+            "Open SaveScum on the device that made it, and close it again."
 
         private fun parts(entry: JSONArray): List<Part> = entry.getJSONArray(3).let { a ->
             (0 until a.length()).map { a.getJSONArray(it) }.map { Part(it.getString(0), it.getInt(1), it.getInt(2)) }

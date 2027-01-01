@@ -131,6 +131,9 @@ class MainActivity : ComponentActivity() {
                     Screen.SignIn -> SignIn()
                     Screen.Home -> Home()
                     Screen.Host -> Host()
+                    Screen.Settings -> SettingsPage()
+                    is Screen.Setup -> Setup(m.sync.service(s.service))
+                    is Screen.Folders -> key(s) { Folders(m.sync.service(s.service), s.inside) }
                     is Screen.Detail -> m.game(s.id)?.let { Detail(it) }
                     is Screen.Copies -> m.game(s.id)?.let { Copies(it) }
                     is Screen.Apps -> Apps(s.id)
@@ -234,7 +237,8 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton({ m.signInByPassword(name.trim(), password); password = "" }, Modifier.fillMaxWidth(),
                         enabled = name.isNotBlank() && password.isNotEmpty()) { Text("Sign in") }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(12.dp))
+                    TextButton({ m.go(Screen.Settings) }) { Text("Use Google Drive, Dropbox or OneDrive instead") }
                     Text("Your password is encrypted and sent only to Steam. It isn't saved. SaveScum isn't made by Valve, and Steam doesn't " +
                         "officially support apps like this.", color = Dim, fontSize = 13.sp, textAlign = TextAlign.Center)
                 }
@@ -274,8 +278,7 @@ class MainActivity : ComponentActivity() {
                                     { menu = false; m.hide(notSetUp.map { it.id }) })
                                 if (m.showHidden) DropdownMenuItem({ Text("Back to my games") }, { menu = false; m.showHidden = false })
                                 else if (hiddenCount > 0) DropdownMenuItem({ Text("Hidden games ($hiddenCount)") }, { menu = false; m.showHidden = true })
-                                DropdownMenuItem({ Text("Steam game to use: ${m.store.hostName}") }, { menu = false; m.go(Screen.Host) })
-                                DropdownMenuItem({ Text("Sign out of Steam") }, { menu = false; m.signOut() })
+                                DropdownMenuItem({ Text("Settings") }, { menu = false; m.go(Screen.Settings) })
                             }
                         }
                     }
@@ -299,8 +302,8 @@ class MainActivity : ComponentActivity() {
                     Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
             }
             if (m.games.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("No games yet. Back up a game with SaveScum on your PC, then check the cloud here.\n\nThe Steam game to use must match " +
-                    "your PC. It's set to ${m.store.hostName}.", Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
+                Text("No games yet. Back up a game with SaveScum on your PC, then check the cloud here.\n\n" + if (m.where == "steam")
+                    "The Steam game to use must match your PC. It's set to ${m.store.hostName}." else "It looks in your ${Service.label(m.where)}. You can change that in Settings.", Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
             }
         }
         AddDialog()
@@ -480,6 +483,130 @@ class MainActivity : ComponentActivity() {
             item { Top("Which app plays it?") }
             if (apps == null) item { Text("Looking…", color = Dim) }
             items(apps.orEmpty()) { (pkg, name) -> Option(Icons.Default.SportsEsports, name, pkg) { m.setApp(id, pkg); m.back() } }
+        }
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    @Composable
+    private fun SettingsPage() = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        m.changed
+        Top("Settings")
+        Head("Keep backups in")
+        Text("Choose the same place as on your PC.", Modifier.padding(start = 4.dp, bottom = 4.dp), color = Dim, fontSize = 13.sp)
+        for (key in listOf("steam") + Service.KEYS) {
+            val s = if (key == "steam") null else m.sync.service(key)
+            val ready = s?.ready ?: (m.store.account != null)
+            val used = key == m.where && ready
+            Option(if (used) Icons.Default.CheckCircle else Icons.Default.Cloud, Service.label(key),
+                if (used) "In use" else if (ready) "Ready. Tap to use it" else if (s == null) "Tap to sign in to Steam" else "Not set up",
+                if (used) Accent else Color.White) {
+                when {
+                    used -> Unit
+                    ready -> m.use(key)
+                    s == null -> m.go(Screen.SignIn)
+                    else -> m.go(Screen.Setup(key))
+                }
+            }
+        }
+        Head(Service.label(m.where))
+        if (m.where != "steam") ServiceOptions(m.sync.service(m.where))
+        else {
+            Option(Icons.Default.SportsEsports, "Steam game to use", m.store.hostName) { m.go(Screen.Host) }
+            if (m.store.account != null) Option(Icons.Default.Logout, "Sign out of Steam", m.store.account?.name.orEmpty()) { m.signOut() }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    /** Account, folder and space, once it's signed in. */
+    @Composable
+    private fun ServiceOptions(s: Service) {
+        m.changed
+        if (!s.signedIn) {
+            Option(Icons.Default.Login, "Sign in to ${s.label}", "Backups can't sync until you do", Warn) { m.go(Screen.Setup(s.key)) }
+            return
+        }
+        LaunchedEffect(s.key, m.changed) { m.space = ""; m.checkSpace(s) { Formatter.formatShortFileSize(this@MainActivity, it) } }
+        Option(Icons.Default.AccountCircle, "Account", s.who, click = null)
+        Option(Icons.Default.Folder, "Folder", s.folderName.ifEmpty { "Choose the one your PC uses" }, if (s.folder.isEmpty()) Warn else Color.White) { m.go(Screen.Folders(s.key)) }
+        if (m.space.isNotEmpty()) Option(Icons.Default.Storage, "Space", m.space, click = null)
+        Option(Icons.Default.Logout, "Sign out of ${s.label}", "Nothing in the cloud is deleted") { m.signOutService(s) }
+    }
+
+    @Composable
+    private fun Setup(s: Service) {
+        m.changed
+        val context = LocalContext.current
+        val ids = remember(s.key) { mutableStateMapOf<String, String>().apply { s.fields.forEach { put(it.first, m.store.id(it.first)) } } }
+        var typed by remember { mutableStateOf("") }
+        fun open(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { m.message = "No browser found" to "Go to $url" } }
+        fun leave() { m.cancelService(); m.back() }
+        BackHandler { leave() }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp)) {
+            Top(s.label) { leave() }
+            val step = m.step
+            when {
+                s.signedIn -> {
+                    ServiceOptions(s)
+                    Spacer(Modifier.height(12.dp))
+                    if (s.key != m.where) Button({ m.use(s.key) }, Modifier.fillMaxWidth(), enabled = s.ready) { Text("Keep backups in ${s.label}") }
+                }
+                step?.code != null -> {
+                    Text("Enter this code at ${step.url.substringAfter("//")}", color = Dim)
+                    Text(step.code, Modifier.padding(vertical = 20.dp).fillMaxWidth(), fontSize = 36.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Button({
+                        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("code", step.code))
+                        open(step.url)
+                    }, Modifier.fillMaxWidth()) { Text("Copy the code and open the page") }
+                    Text("Come back here once you've allowed it.", Modifier.padding(top = 12.dp), color = Dim)
+                    TextButton({ m.cancelService() }) { Text("Cancel") }
+                }
+                step != null -> {
+                    Text("Allow SaveScum on the page that opens. ${s.label} then shows a code to put in here.", color = Dim)
+                    Spacer(Modifier.height(12.dp))
+                    Button({ open(step.url) }, Modifier.fillMaxWidth()) { Text("Open the page") }
+                    OutlinedTextField(typed, { typed = it }, label = { Text("Code from ${s.label}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(12.dp))
+                    Button({ m.finishService(s as Dropbox, typed) }, Modifier.fillMaxWidth(), enabled = typed.isNotBlank()) { Text("Sign in") }
+                    TextButton({ m.cancelService() }) { Text("Cancel") }
+                }
+                else -> {
+                    Text("Use the same ${s.fields[0].second} as on your PC. If this phone has synced with your PC through Steam since you put it in there, it's filled in already.", color = Dim)
+                    for ((name, label) in s.fields) OutlinedTextField(ids[name].orEmpty(), { ids[name] = it; m.store.setId(name, it); m.changed++ },
+                        label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Button({ m.startService(s) }, Modifier.fillMaxWidth(), enabled = s.registered) { Text("Sign in to ${s.label}") }
+                    Head("How to get one, for free")
+                    Text(s.setup, color = Dim)
+                    TextButton({ open(s.web) }) { Text("Open ${s.web.split('/')[2]}") }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    @Composable
+    private fun Folders(s: Service, inside: String) {
+        var problem by remember { mutableStateOf("") }
+        var naming by remember { mutableStateOf<String?>(null) }
+        val found by produceState<List<Folder>?>(null) { value = try { s.folders(inside) } catch (e: Trouble) { problem = e.message!!; emptyList() } }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp)) {
+            item { Top(if (inside == "/") "Choose a folder" else inside.trim('/')) }
+            item {
+                Text(problem.ifEmpty { "Choose the same folder as on your PC." + if (s.ownFoldersOnly) " Google only shows folders that SaveScum made." else "" },
+                    color = if (problem.isEmpty()) Dim else Warn)
+            }
+            if (found == null) item { Text("Looking…", Modifier.padding(top = 12.dp), color = Dim) }
+            else {
+                if (inside != "/") item { Option(Icons.Default.Check, "Use this folder", inside.trim('/')) { m.useFolder(s, Folder(inside, inside.trim('/'))) } }
+                items(found.orEmpty()) { f -> Option(Icons.Default.Folder, f.name) { if (s.ownFoldersOnly) m.useFolder(s, f) else m.go(Screen.Folders(s.key, f.where)) } }
+                item { Option(Icons.Default.CreateNewFolder, "Make a new folder") { naming = "SaveScum" } }
+            }
+        }
+        naming?.let { name ->
+            AlertDialog({ naming = null }, title = { Text("New folder") }, text = { OutlinedTextField(name, { naming = it }, label = { Text("Name") }, singleLine = true) },
+                confirmButton = { TextButton({ naming = null; m.makeFolder(s, inside, name.filterNot { it in "\\/:*?\"<>|" }.trim()) }, enabled = name.isNotBlank()) { Text("Make it") } },
+                dismissButton = { TextButton({ naming = null }) { Text("Cancel") } })
         }
     }
 

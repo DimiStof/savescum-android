@@ -55,6 +55,34 @@ class Store(context: Context) {
         get() = json.optString("hostName", "Cosmoteer Demo")
         set(v) { json.put("hostName", v); save() }
 
+    /** Where backups are kept: steam, google, dropbox or onedrive. */
+    var where: String
+        get() = json.optString("where", "steam")
+        set(v) { json.put("where", v); save() }
+
+    /** The user's own IDs for the other services. */
+    fun id(name: String): String = json.optJSONObject("ids")?.optString(name).orEmpty()
+    fun setId(name: String, value: String) {
+        json.put("ids", (json.optJSONObject("ids") ?: JSONObject()).put(name, value.filterNot { it.isWhitespace() }))
+        save()
+    }
+
+    /** Takes over IDs that were filled in on the PC, which shares them along with the game list. */
+    fun learnIds(library: JSONObject) {
+        for (name in listOf("google_id", "google_secret", "dropbox_id", "onedrive_id"))
+            if (id(name).isEmpty() && library.optString(name).isNotEmpty()) setId(name, library.getString(name))
+    }
+
+    fun keyring(service: String) = object : Keyring {
+        override fun id(name: String) = this@Store.id(name)
+        override var login: JSONObject
+            get() = runCatching { JSONObject(unlock(json.getJSONObject("logins").getString(service))) }.getOrDefault(JSONObject())
+            set(v) {
+                json.put("logins", (json.optJSONObject("logins") ?: JSONObject()).apply { if (v.length() == 0) remove(service) else put(service, lock(v.toString())) })
+                save()
+            }
+    }
+
     /** The game that was started from here, to back up when the user comes back, even if Android closed us meanwhile. */
     var playing: String?
         get() = json.optString("playing").ifEmpty { null }
@@ -105,7 +133,7 @@ class Store(context: Context) {
     /** Another cloud game holds a different backup, so "last sync" no longer means anything. */
     fun forgetSyncs() = linkedGames.forEach { setLink(it, link(it).copy(lastPhone = null, lastCloud = null)) }
 
-    // The Steam token is encrypted with a key that never leaves this phone's secure storage
+    // Sign-ins are encrypted with a key that never leaves this phone's secure storage
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey("savescum", null) as? SecretKey)?.let { return it }

@@ -20,6 +20,9 @@ sealed interface Screen {
     data object SignIn : Screen
     data object Home : Screen
     data object Host : Screen
+    data object Settings : Screen
+    data class Setup(val service: String) : Screen
+    data class Folders(val service: String, val inside: String = "/") : Screen
     data class Detail(val id: String) : Screen
     data class Copies(val id: String) : Screen
     data class Apps(val id: String) : Screen
@@ -31,7 +34,7 @@ class Model(app: Application) : AndroidViewModel(app) {
     val store = Store(app)
     val sync = Sync(app, store)
 
-    val stack = mutableStateListOf<Screen>(if (store.account == null) Screen.SignIn else Screen.Home)
+    val stack = mutableStateListOf<Screen>(if (!sync.ready && store.where == "steam") Screen.SignIn else Screen.Home)
     var games by mutableStateOf<List<Game>>(emptyList())
     var busy by mutableStateOf<String?>(null)
     /** Stops what's going on, when there's something to skip. */
@@ -65,7 +68,7 @@ class Model(app: Application) : AndroidViewModel(app) {
             load()
         }
         Playtime.schedule(app)
-        if (store.account != null && store.playing == null) refresh()
+        if (sync.ready && store.playing == null) refresh()
     }
 
     fun go(s: Screen) { stack.add(s) }
@@ -81,7 +84,7 @@ class Model(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Trouble) {
-                if (e.signedOut) signOut()
+                if (e.signedOut) { if (store.where == "steam") signOut() else { sync.service(store.where).signOut(); changed++ } }
                 if (quiet && !e.signedOut) note = e.message else message = "That didn't work" to e.message!!
             } catch (e: Exception) {
                 Log.e("SaveScum", "work", e)
@@ -101,13 +104,13 @@ class Model(app: Application) : AndroidViewModel(app) {
         if (stale.isNotEmpty() && games.isNotEmpty()) { unhidden = unhidden - stale.toSet(); store.unhidden = unhidden }
     }
 
-    fun refresh() = work("Checking Steam Cloud…") {
+    fun refresh() = work("Checking ${sync.label}…") {
         withContext(Dispatchers.IO) { playtime.count(store.apps) }
         sync.refresh { busy = it }
     }
 
     /** Sends this phone's save whatever the cloud has, after a warning if that would replace something newer. */
-    fun upload(game: Game) = work("Checking Steam Cloud…") {
+    fun upload(game: Game) = work("Checking ${sync.label}…") {
         when (sync.compare(game.id) { busy = it }) {
             Sync.Compare.NOTHING_HERE -> message = "No save to upload" to "There's no save for ${game.name} on this phone yet."
             Sync.Compare.SAME -> note = "The cloud already has this save"
@@ -116,7 +119,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun uploadAnyway(game: Game) { sureToUpload = null; work("Checking Steam Cloud…") { uploadNow(game) } }
+    fun uploadAnyway(game: Game) { sureToUpload = null; work("Checking ${sync.label}…") { uploadNow(game) } }
 
     private suspend fun uploadNow(game: Game) {
         val r = sync.sync(listOf(game.id), mapOf(game.id to Keep.PHONE)) { busy = it }
@@ -125,7 +128,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         else note = if (r.uploaded.isEmpty()) "The cloud already has this save" else "Uploaded ${game.name}'s save"
     }
 
-    fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), after: () -> Unit = {}) = work("Checking Steam Cloud…") {
+    fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), after: () -> Unit = {}) = work("Checking ${sync.label}…") {
         val r = sync.sync(ids, choices) { busy = it }
         asking.removeAll { it.id in ids }
         asking.addAll(r.ask)
@@ -158,6 +161,7 @@ class Model(app: Application) : AndroidViewModel(app) {
             try {
                 val account = block()
                 withContext(Dispatchers.IO) { store.account = account }
+                if (where != "steam") { store.where = "steam"; where = "steam"; store.forgetSyncs(); sync.forget() }
                 stack.clear()
                 stack.add(Screen.Home)
                 refresh()
@@ -172,6 +176,78 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun stopSignIn() {
         signIn?.cancel()
         link = null; approve = false; code = null
+    }
+
+    // ── Google Drive, Dropbox and OneDrive ──
+
+    var where by mutableStateOf(store.where)
+        private set
+    /** Goes up when a service's sign-in, folder or IDs change, so screens read them again. */
+    var changed by mutableStateOf(0)
+    var step by mutableStateOf<SignInStep?>(null)
+    var space by mutableStateOf("")
+
+    fun startService(s: Service) {
+        signIn?.cancel()
+        signIn = viewModelScope.launch {
+            try {
+                val next = s.begin()
+                step = next
+                if (next.code != null) { s.wait(next); signedIn(s) }
+            } catch (e: Trouble) {
+                step = null
+                message = "Sign-in" to e.message!!
+            }
+        }
+    }
+
+    fun finishService(s: Dropbox, code: String) = work("Signing in…") { s.finish(code); signedIn(s) }
+
+    private fun signedIn(s: Service) {
+        step = null
+        changed++
+        note = "Signed in as ${s.who}"
+        if (s.folder.isEmpty()) go(Screen.Folders(s.key)) else if (s.key == where) refresh()
+    }
+
+    fun cancelService() { signIn?.cancel(); step = null }
+
+    fun signOutService(s: Service) { s.signOut(); changed++ }
+
+    fun useFolder(s: Service, f: Folder) {
+        s.useFolder(f)
+        while (stack.last() is Screen.Folders) stack.removeAt(stack.lastIndex)
+        changed++
+        if (s.key == where) moved()
+    }
+
+    fun makeFolder(s: Service, inside: String, name: String) = work("Making the folder…") { useFolder(s, s.newFolder(inside, name)) }
+
+    /** Keep backups somewhere else from now on. Saves on this phone stay as they are, and are compared afresh. */
+    fun use(key: String) {
+        stack.clear()
+        stack.add(Screen.Home)
+        if (key == where) return
+        store.where = key
+        where = key
+        moved()
+    }
+
+    private fun moved() {
+        space = ""
+        store.forgetSyncs()
+        sync.forget()
+        reload()
+        refresh()
+    }
+
+    fun checkSpace(s: Service, format: (Long) -> String) {
+        viewModelScope.launch {
+            space = try {
+                val (used, all) = s.space()
+                if (all == null) "${format(used)} used" else "${format(used)} used, ${format(maxOf(0, all - used))} free"
+            } catch (e: Exception) { if (e is CancellationException) throw e; "" }
+        }
     }
 
     fun signOut() {
@@ -279,7 +355,7 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun paused() { left = store.playing != null }
     fun resumed() {
         val id = store.playing
-        if (left && id != null && store.account != null && busy == null) {
+        if (left && id != null && sync.ready && busy == null) {
             store.playing = null
             left = false
             playtime.ended()
@@ -287,7 +363,7 @@ class Model(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { playtime.count(store.apps) }
                 sync(listOf(id))
             }
-        } else if (store.account != null && busy == null) viewModelScope.launch {
+        } else if (sync.ready && busy == null) viewModelScope.launch {
             // A game opened from the home screen may have been played meanwhile
             val grew = withContext(Dispatchers.IO) {
                 val before = store.apps.keys.sumOf { playtime.seconds(it) }

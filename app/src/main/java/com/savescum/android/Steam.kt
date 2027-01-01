@@ -58,6 +58,9 @@ data class CloudFile(val name: String, val sha: String, val time: Long, val size
 
 /** Where backups are kept. Steam's cloud, or a stand-in for tests. */
 interface Cloud {
+    val label: String get() = "Steam"
+    /** Whether a file here is the one in the cloud. */
+    fun same(file: File, from: CloudFile) = Backup.sha1(file) == from.sha
     suspend fun list(account: Account, app: Int): List<CloudFile>
     suspend fun download(account: Account, app: Int, file: CloudFile, to: File)
     suspend fun upload(account: Account, app: Int, files: Map<String, File>)

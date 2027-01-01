@@ -149,6 +149,12 @@ class PhoneTest {
         assertEquals(2, go().downloaded.size)
         assertEquals("pc 2", File(phone, "two/x").readText())
 
+        store.keyring("google").login = org.json.JSONObject().put("refresh", "secret-token")
+        assertEquals("secret-token", Store(app).keyring("google").login.getString("refresh"))
+        assertTrue("secret-token" !in File(app.filesDir, "state.json").readText())
+        store.keyring("google").login = org.json.JSONObject()
+        assertTrue(!Store(app).keyring("google").login.has("refresh"))
+
         // Uploading this phone's save
         assertEquals(Sync.Compare.SAME, sync.compare("g2") {})
         File(phone, "two/x").writeText("phone 9")
@@ -328,6 +334,22 @@ class PhoneTest {
             tap("Hide games not set up here (1)")
             assertTrue("Two is still listed", ui.wait(Until.gone(By.text("Two")), 15000))
             assertEquals(setOf("g2"), Store(app).hidden)
+
+            // Settings, and setting up another service
+            ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
+            tap("Settings"); see("Keep backups in"); see("Steam game to use"); see("OneDrive")
+            shot("settings1")
+            tap("Google Drive"); see("Client secret"); see("How to get one, for free")
+            shot("settings2")
+            for (f in ui.findObjects(By.clazz("android.widget.EditText"))) f.text = "made-up"
+            ui.pressBack(); Thread.sleep(800)       // the keyboard
+            if (ui.findObject(By.textStartsWith("Keep backups in")) != null) tap("Google Drive")
+            assertEquals("made-up", Store(app).id("google_secret"))
+            tap("Sign in to Google Drive")
+            see("Couldn't reach Google Drive", 60000)
+            shot("settings3")
+            tap("OK"); ui.pressBack(); see("Keep backups in")
+            tap("Steam game to use"); see("Search by name")
         } finally {
             ui.executeShellCommand("svc wifi enable"); ui.executeShellCommand("svc data enable")
         }

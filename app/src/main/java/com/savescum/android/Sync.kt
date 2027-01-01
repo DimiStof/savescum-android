@@ -44,7 +44,18 @@ class Outcome {
 }
 
 /** Ties the phone's saves, the cloud backup and the PC's game list together. */
-class Sync(private val context: Context, private val store: Store, private val cloud: Cloud = Steam) {
+class Sync(private val context: Context, private val store: Store, private val fixed: Cloud? = null) {
+    private val services = Service.KEYS.associateWith { Service.of(it, store.keyring(it)) }
+    fun service(key: String) = services.getValue(key)
+    /** Where backups are kept now. */
+    private val cloud: Cloud get() = fixed ?: services[store.where] ?: Steam
+    val label get() = if (fixed == null) Service.label(store.where) else "Steam Cloud"
+    val ready: Boolean get() = services[store.where]?.ready ?: (store.account != null)
+    private val account: Account get() = if (cloud is Service) Account(store.where, "")
+        else store.account ?: throw Trouble("Sign in to Steam first.", signedOut = true)
+
+    /** What was downloaded belongs to the old place. */
+    fun forget() { saves.delete(); library.delete(); images.delete(); listed = emptyList() }
     private val dir = File(context.filesDir, "cloud").apply { mkdirs() }
     private val saves = File(dir, "saves.index")
     private val pieces = File(dir, "pieces")          // downloaded ones, only kept during a sync
@@ -69,10 +80,10 @@ class Sync(private val context: Context, private val store: Store, private val c
         val file = libraryWith(emptyMap()) ?: return
         val name = Rules.companion(remote.name, "library")
         val mine = listed.firstOrNull { it.name == name }?.sha
-        val latest = cloud.list(store.account!!, store.hostApp)
+        val latest = cloud.list(account, store.hostApp)
         if (latest.firstOrNull { it.name == name }?.sha != mine) return       // another device just wrote it: next time
         say("Uploading playtime…")
-        cloud.upload(store.account!!, store.hostApp, mapOf(name to file))
+        cloud.upload(account, store.hostApp, mapOf(name to file))
         file.copyTo(library, overwrite = true)
     }
 
@@ -99,11 +110,12 @@ class Sync(private val context: Context, private val store: Store, private val c
     suspend fun hasSaves(game: Game) = withContext(Dispatchers.IO) { Rules.localFiles(game.link.places, game.ticks).isNotEmpty() }
 
     private suspend fun refreshLocked(say: (String) -> Unit): CloudFile {
-        val account = store.account ?: throw Trouble("Sign in to Steam first.", signedOut = true)
-        say("Checking Steam Cloud…")
+        say("Checking $label…")
         val files = cloud.list(account, store.hostApp)
         listed = files
         val main = files.firstOrNull { Rules.saveFile(it.name) != null } ?: throw Trouble(
+            if (cloud is Service) "There's no SaveScum backup in the folder ${service(store.where).folderName} in your $label yet. On your PC, choose " +
+                "$label and the same folder under Keep backups in, then back up a game." else
             "There's no SaveScum backup in ${store.hostName}'s cloud. On your PC, back up a game, then open and close SaveScum " +
                 "through Steam. Also check that both use the same Steam game.")
         say("Getting your backup…")
@@ -116,11 +128,12 @@ class Sync(private val context: Context, private val store: Store, private val c
                 fetch(account, it, file)
             }
         }
+        libraryJson()?.let { store.learnIds(it) }
         return main
     }
 
     private suspend fun fetch(account: Account, from: CloudFile, to: File) {
-        if (!to.exists() || Backup.sha1(to) != from.sha) cloud.download(account, store.hostApp, from, to)
+        if (!to.exists() || !cloud.same(to, from)) cloud.download(account, store.hostApp, from, to)
     }
 
     private fun libraryJson(): JSONObject? = runCatching {
@@ -236,13 +249,12 @@ class Sync(private val context: Context, private val store: Store, private val c
             }
 
             if (sending.isNotEmpty()) {
-                val account = store.account!!
                 val index = File(work, "index")
                 val new = change.save(index)
                 // Another device may have uploaded while we were working
                 val latest = cloud.list(account, store.hostApp)
                 if (latest.firstOrNull { it.name == remote.name }?.sha != remote.sha) throw Trouble("Another device just changed the backup. Sync again.")
-                say("Uploading to Steam…")
+                say("Uploading to ${cloud.label}…")
                 val upload = linkedMapOf<String, File>()
                 for ((number, f) in new) upload[Rules.piece(remote.name, number)] = f
                 libraryWith(sending.mapValues { it.value.first })?.let { upload[Rules.companion(remote.name, "library")] = it }
@@ -274,7 +286,7 @@ class Sync(private val context: Context, private val store: Store, private val c
         if (!file.exists()) {
             val name = Rules.piece(main.name, backup.number(key))
             val from = listed.firstOrNull { it.name == name } ?: throw Trouble(Backup.MISSING)
-            cloud.download(store.account!!, store.hostApp, from, file)
+            cloud.download(account, store.hostApp, from, file)
         }
         return Backup.unpack(file, key)
     }
