@@ -60,6 +60,14 @@ class Store(context: Context) {
         get() = json.optString("where", "steam")
         set(v) { json.put("where", v); save() }
 
+    var sort: String
+        get() = json.optString("sort")
+        set(v) { json.put("sort", v); save() }
+
+    var groupBy: String
+        get() = json.optString("groupBy")
+        set(v) { json.put("groupBy", v); save() }
+
     /** The user's own IDs for the other services. */
     fun id(name: String): String = json.optJSONObject("ids")?.optString(name).orEmpty()
     fun setId(name: String, value: String) {

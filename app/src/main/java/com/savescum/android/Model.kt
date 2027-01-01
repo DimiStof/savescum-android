@@ -53,6 +53,24 @@ class Model(app: Application) : AndroidViewModel(app) {
 
     /** Hidden here, or on the PC unless it was brought back here. */
     fun isHidden(g: Game) = g.id in hidden || (g.hiddenOnPc && g.id !in unhidden)
+    var sort by mutableStateOf(store.sort)
+        private set
+    var groupBy by mutableStateOf(store.groupBy)
+        private set
+    /** The group being looked into. */
+    var openGroup by mutableStateOf<String?>(null)
+
+    fun sortBy(key: String) { sort = key; store.sort = key }
+    fun groupWith(key: String) { groupBy = key; store.groupBy = key; openGroup = null }
+
+    /** The button at the top: collapses games into your groups, then into consoles, then shows them all again. */
+    fun nextGroup() {
+        val keys = Shelf.GROUPS.keys.filter { it != "mine" || games.any { g -> g.group.isNotEmpty() } }
+        val next = keys[(keys.indexOf(groupBy) + 1) % keys.size]
+        groupWith(next)
+        note = when (next) { "mine" -> "Showing your groups"; "console" -> "Grouped by console"; else -> "Showing every game" }
+    }
+
     /** Looking at the hidden games instead of the others. */
     var showHidden by mutableStateOf(false)
 

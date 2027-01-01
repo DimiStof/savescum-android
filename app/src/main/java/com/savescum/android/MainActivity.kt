@@ -262,13 +262,20 @@ class MainActivity : ComponentActivity() {
         val linked = if (m.showHidden) emptyList() else games.filter { it.link.places.isNotEmpty() }
         val notSetUp = if (m.showHidden) emptyList() else games.filter { it.link.places.isEmpty() }
         val hiddenCount = m.games.count { m.isHidden(it) }
+        val entries = remember(games, m.groupBy, m.sort, m.openGroup) { Shelf.arrange(games, m.groupBy, m.sort, m.openGroup) }
+        LaunchedEffect(entries.isEmpty()) { if (entries.isEmpty()) m.openGroup = null }
+        var sorting by remember { mutableStateOf(false) }
         BackHandler(m.showHidden) { m.showHidden = false }
+        BackHandler(m.openGroup != null) { m.openGroup = null }
         LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (m.showHidden) "Hidden games" else "SaveScum", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        if (m.openGroup != null) IconButton({ m.openGroup = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        Text(m.openGroup ?: if (m.showHidden) "Hidden games" else "SaveScum", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (m.games.isNotEmpty()) IconButton({ m.nextGroup() }) { Icon(Icons.Default.GridView, "Group games", tint = if (m.groupBy.isEmpty()) Color.White else Accent) }
                         IconButton({ m.refresh() }) { Icon(Icons.Default.Refresh, "Check the cloud") }
                         Box {
                             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
@@ -278,6 +285,7 @@ class MainActivity : ComponentActivity() {
                                     { menu = false; m.hide(notSetUp.map { it.id }) })
                                 if (m.showHidden) DropdownMenuItem({ Text("Back to my games") }, { menu = false; m.showHidden = false })
                                 else if (hiddenCount > 0) DropdownMenuItem({ Text("Hidden games ($hiddenCount)") }, { menu = false; m.showHidden = true })
+                                DropdownMenuItem({ Text("Sort and group") }, { menu = false; sorting = true })
                                 DropdownMenuItem({ Text("Settings") }, { menu = false; m.go(Screen.Settings) })
                             }
                         }
@@ -296,7 +304,7 @@ class MainActivity : ComponentActivity() {
                     else if (games.isNotEmpty()) Text("Tap a game to choose where it saves on this phone, or hold it to hide it.", color = Dim)
                 }
             }
-            items(games, key = { it.id }) { Tile(it) }
+            items(entries, key = { it.key }) { if (it.name.isEmpty()) Tile(it.games[0]) else GroupTile(it) }
             if (m.games.isNotEmpty() && games.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(if (m.showHidden) "No hidden games." else "All your games are hidden. Open the menu to see them.",
                     Modifier.padding(top = 40.dp).fillMaxWidth(), color = Dim, textAlign = TextAlign.Center)
@@ -307,6 +315,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         AddDialog()
+        if (sorting) SortDialog { sorting = false }
         held?.let { HoldDialog(it) }
     }
 
@@ -331,6 +340,32 @@ class MainActivity : ComponentActivity() {
             overflow = TextOverflow.Ellipsis)
     }
 
+    /** Up to four of the games in a group, like a folder on the home screen. */
+    @Composable
+    private fun GroupTile(e: Shelf.Entry) = Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable { m.openGroup = e.name }) {
+        Column(Modifier.fillMaxWidth().aspectRatio(2 / 3f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF2A2848)).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in 0..1) Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (n in 0..1) e.games.getOrNull(row * 2 + n).let { g -> if (g != null) Art(g, Modifier.weight(1f).fillMaxHeight(), 11) else Spacer(Modifier.weight(1f)) }
+            }
+        }
+        Text(e.name, Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${e.games.size} game${if (e.games.size == 1) "" else "s"}", Modifier.padding(start = 4.dp, bottom = 6.dp), color = Dim, fontSize = 13.sp)
+    }
+
+    @Composable
+    private fun SortDialog(close: () -> Unit) = AlertDialog(close, { TextButton(close) { Text("Done") } }, title = { Text("Sort and group") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            @Composable fun choice(text: String, on: Boolean, pick: () -> Unit) = Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { pick() },
+                verticalAlignment = Alignment.CenterVertically) { RadioButton(on, pick); Text(text) }
+            Head("Group by")
+            for ((key, label) in Shelf.GROUPS) choice(label, m.groupBy == key) { m.groupWith(key) }
+            if (m.groupBy == "mine" && m.games.none { it.group.isNotEmpty() }) Text("Make groups in SaveScum on your PC, and they appear here.", color = Dim, fontSize = 13.sp)
+            Head("Sort by")
+            for ((key, label) in Shelf.SORTS) choice(label, m.sort == key) { m.sortBy(key) }
+        }
+    })
+
     private fun status(g: Game) = when {
         g.link.places.isEmpty() -> "Not set up here"
         g.link.synced == 0L -> "Not synced yet"
@@ -338,13 +373,14 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Art(g: Game, modifier: Modifier) {
+    private fun Art(g: Game, modifier: Modifier, size: Int = 16) {
         val picture by produceState<ImageBitmap?>(null, g.art) {
             value = g.art?.let { f -> withContext(Dispatchers.IO) { load(f, 500) } }
         }
         Box(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF35315F)), Alignment.Center) {
             picture?.let { Image(it, g.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                ?: Text(g.name, Modifier.padding(12.dp), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                ?: Text(g.name, Modifier.padding(if (size < 16) 4.dp else 12.dp), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, fontSize = size.sp,
+                    lineHeight = (size * 1.35f).sp, overflow = TextOverflow.Ellipsis)
         }
     }
 

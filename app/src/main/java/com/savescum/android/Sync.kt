@@ -32,6 +32,10 @@ data class Game(
     val ticks: Map<String, Map<String, Boolean>> = emptyMap(),
     val hiddenOnPc: Boolean = false,
     val phoneHours: Double = 0.0,
+    val group: String = "",
+    val console: String = "",
+    val year: Int = 0,
+    val lastPlayed: String = "",
 )
 
 /** What happened to each game in a sync. */
@@ -168,6 +172,12 @@ class Sync(private val context: Context, private val store: Store, private val f
                     ticks = ticks(entry?.optJSONObject("choices")),
                     hiddenOnPc = entry?.optBoolean("hidden") == true,
                     phoneHours = playtime.seconds(id) / 3600.0,
+                    group = entry?.optString("group").orEmpty(),
+                    // The PC works these out. A game that's only on this phone is an Android one
+                    console = entry?.optJSONObject("shelf")?.optString("console").orEmpty().ifEmpty { if (entry == null) "Android" else "" },
+                    year = entry?.optJSONObject("shelf")?.optInt("year") ?: 0,
+                    lastPlayed = maxOf(entry?.optString("last_played").orEmpty().replace("null", ""),
+                        playtime.lastPlayed(id).takeIf { it > 0 }?.let { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(it)) }.orEmpty()),
                 )
             }.sortedWith(compareBy({ it.link.places.isEmpty() }, { it.name.lowercase() }))
         } finally {

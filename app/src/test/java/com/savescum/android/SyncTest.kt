@@ -110,6 +110,20 @@ class SyncTest {
         assertTrue(Playtime.hasManyGames("com.retroarch.aarch64") && Playtime.hasManyGames("org.ppsspp.ppsspp") && !Playtime.hasManyGames("com.usm.android"))
     }
 
+    @Test fun sortsAndGroups() {
+        fun g(id: String, name: String, group: String = "", console: String = "PC", year: Int = 0, hours: Double = 0.0, here: Boolean = false) =
+            Game(id, name, null, hours, true, 0, "", emptyList(), Link(if (here) listOf(Place("a", "/a")) else emptyList()), group = group, console = console, year = year)
+        val all = listOf(g("1", "Zed 10", "S", hours = 1.0), g("2", "The Apple", year = 2001, hours = 5.0), g("3", "Zed 2", "S", "PlayStation 2", 2004, 6.0), g("4", "Moth", here = true))
+        fun names(by: String, sort: String, open: String? = null) = Shelf.arrange(all, by, sort, open).map { it.title }
+        assertEquals(listOf("The Apple", "Moth", "Zed 2", "Zed 10"), names("", "name"))
+        assertEquals(listOf("Moth", "The Apple", "Zed 2", "Zed 10"), names("", ""))
+        assertEquals(listOf("Zed 2", "The Apple", "Moth", "Zed 10"), names("", "year"))
+        assertEquals(listOf("S", "The Apple", "Moth"), names("mine", "playtime"))
+        assertEquals(listOf("Zed 2", "Zed 10"), names("mine", "name", "S"))
+        assertEquals(listOf("PC", "PlayStation 2"), names("console", "name"))
+        assertEquals(3, Shelf.arrange(all, "console", "name").first().games.size)
+    }
+
     @Test fun names() {
         val n = "%WinMyDocuments%JustCause/Saves/JCSaves/cloudsave.dat"
         assertEquals("%WinMyDocuments%JustCause/Saves/JCSaves/cloudlibrary.dat", Rules.companion(n, "library"))

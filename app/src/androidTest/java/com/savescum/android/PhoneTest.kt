@@ -335,6 +335,20 @@ class PhoneTest {
             assertTrue("Two is still listed", ui.wait(Until.gone(By.text("Two")), 15000))
             assertEquals(setOf("g2"), Store(app).hidden)
 
+            // Sorting and grouping
+            ui.wait(Until.findObject(By.desc("Group games")), 5000).click()
+            see("Grouped by console")
+            ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
+            tap("Sort and group"); see("Release year"); tap("Last played")
+            shot("sort1")
+            tap("Done"); see("1 game"); see("Android")
+            assertEquals("played" to "console", Store(app).sort to Store(app).groupBy)
+            shot("sort2")
+            tap("Android"); see("Moon: Harbour")
+            ui.pressBack(); see("1 game")
+            ui.wait(Until.findObject(By.desc("Group games")), 5000).click()
+            see("Moon: Harbour")
+
             // Settings, and setting up another service
             ui.wait(Until.findObject(By.desc("Menu")), 5000).click()
             tap("Settings"); see("Keep backups in"); see("Steam game to use"); see("OneDrive")
