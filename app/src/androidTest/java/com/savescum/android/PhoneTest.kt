@@ -295,7 +295,7 @@ class PhoneTest {
             ui.swipe(500, 1900, 500, 700, 20)
             tap("Choose the app that plays it")
             see("Which app plays it?"); see("com.")
-            tap("com.android.settings")
+            tap("com.android.camera2")
             see("Count playtime")
             shot("9playtime")
             tap("App: ")
