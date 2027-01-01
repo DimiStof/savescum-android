@@ -342,8 +342,7 @@ class PhoneTest {
             tap("Google Drive"); see("Client secret"); see("How to get one, for free")
             shot("settings2")
             for (f in ui.findObjects(By.clazz("android.widget.EditText"))) f.text = "made-up"
-            ui.pressBack(); Thread.sleep(800)       // the keyboard
-            if (ui.findObject(By.textStartsWith("Keep backups in")) != null) tap("Google Drive")
+            Thread.sleep(800)
             assertEquals("made-up", Store(app).id("google_secret"))
             tap("Sign in to Google Drive")
             see("Couldn't reach Google Drive", 60000)

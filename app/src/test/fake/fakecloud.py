@@ -110,6 +110,8 @@ class Fake:
             i=p[7:]
             if m=="DELETE": s.items.pop(i); return 204,b""
             return 200,{**s.o(s.items[i]),"@microsoft.graph.downloadUrl":"https://dl.test/"+i}
+        if m=="GET" and (y:=re.match(r"/root:/([^:]+)$",p)):
+            i=s.path(y[1]); return (200,{**s.o(s.items[i]),"@microsoft.graph.downloadUrl":"https://dl.test/"+i}) if i else (404,{})
         x=re.match(r"/root(?::/(.*?):)?(/children|/content)$",p); path,act=x[1] or "",x[2]
         if act=="/content": par,_,n=path.rpartition("/"); pid=s.path(par); f=s.find(pid,n) or s.add(name=n,parent=pid); f["data"]=b; return 200,s.o(f)
         pid=s.path(path)
