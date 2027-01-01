@@ -30,6 +30,8 @@ data class Game(
     val roots: List<String>,
     val link: Link,
     val ticks: Map<String, Map<String, Boolean>> = emptyMap(),
+    val hiddenOnPc: Boolean = false,
+    val phoneHours: Double = 0.0,
 )
 
 /** What happened to each game in a sync. */
@@ -52,9 +54,49 @@ class Sync(private val context: Context, private val store: Store, private val c
     private val art = File(context.filesDir, "art").apply { mkdirs() }
     private val backups = File(context.filesDir, "backups")
     private val lock = Mutex()
+    private val playtime = Playtime(context)
 
     /** Downloads whatever changed in the cloud. */
-    suspend fun refresh(say: (String) -> Unit) = lock.withLock { refreshLocked(say) }
+    suspend fun refresh(say: (String) -> Unit) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val remote = refreshLocked(say)
+            sendTimes(remote, say)
+        }
+    }
+
+    /** Uploads this phone's playtime if it has grown, without touching any saves. */
+    private suspend fun sendTimes(remote: CloudFile, say: (String) -> Unit) {
+        val file = libraryWith(emptyMap()) ?: return
+        val name = Rules.companion(remote.name, "library")
+        val mine = listed.firstOrNull { it.name == name }?.sha
+        val latest = cloud.list(store.account!!, store.hostApp)
+        if (latest.firstOrNull { it.name == name }?.sha != mine) return       // another device just wrote it: next time
+        say("Uploading playtime…")
+        cloud.upload(store.account!!, store.hostApp, mapOf(name to file))
+        file.copyTo(library, overwrite = true)
+    }
+
+    /** What uploading this phone's save would mean. */
+    enum class Compare { NOTHING_HERE, SAME, SAFE, CLOUD_CHANGED }
+
+    suspend fun compare(id: String, say: (String) -> Unit): Compare = withContext(Dispatchers.IO) {
+        lock.withLock {
+            refreshLocked(say)
+            val game = games().first { it.id == id }
+            say("Checking ${game.name}…")
+            val phone = Rules.state(Rules.localFiles(game.link.places, game.ticks).mapValues { Backup.sha1(it.value) })
+            val there = Rules.state(Backup(saves).hashes(id, game.link.places.map { it.root }).filterKeys { Rules.ticked(game.ticks, it) })
+            when {
+                phone.isEmpty() -> Compare.NOTHING_HERE
+                phone == there -> Compare.SAME
+                there.isEmpty() || there == game.link.lastCloud -> Compare.SAFE
+                else -> Compare.CLOUD_CHANGED
+            }
+        }
+    }
+
+    /** Whether there's any save on this phone to upload. */
+    suspend fun hasSaves(game: Game) = withContext(Dispatchers.IO) { Rules.localFiles(game.link.places, game.ticks).isNotEmpty() }
 
     private suspend fun refreshLocked(say: (String) -> Unit): CloudFile {
         val account = store.account ?: throw Trouble("Sign in to Steam first.", signedOut = true)
@@ -91,6 +133,7 @@ class Sync(private val context: Context, private val store: Store, private val c
         val lib = libraryJson()?.optJSONArray("games") ?: JSONArray()
         val listed = (0 until lib.length()).map { lib.getJSONObject(it) }.associateBy { it.getString("id") }
         val pictures = runCatching { ZipFile(images) }.getOrNull()
+        val device = playtime.device
         try {
             (listed.keys + zip.gameIds + store.linkedGames).map { id ->
                 val entry = listed[id]
@@ -101,13 +144,17 @@ class Sync(private val context: Context, private val store: Store, private val c
                     id = id,
                     name = entry?.optString("name")?.ifEmpty { null } ?: zip.name(id).ifEmpty { null } ?: link.name.ifEmpty { id },
                     art = picture(entry?.optJSONObject("art"), pictures),
-                    hours = times?.keys()?.asSequence()?.sumOf { times.optDouble(it, 0.0) }?.div(3600) ?: 0.0,
+                    // Every device's own time, with this phone's latest
+                    hours = ((times?.keys()?.asSequence()?.filter { it != device }?.sumOf { times.optDouble(it, 0.0) } ?: 0.0) +
+                        maxOf(playtime.seconds(id).toDouble(), times?.optDouble(device, 0.0) ?: 0.0)) / 3600,
                     inCloud = items.isNotEmpty(),
                     cloudSize = items.sumOf { it.size },
                     saved = zip.saved(id),
                     roots = zip.roots(id),
                     link = link,
                     ticks = ticks(entry?.optJSONObject("choices")),
+                    hiddenOnPc = entry?.optBoolean("hidden") == true,
+                    phoneHours = playtime.seconds(id) / 3600.0,
                 )
             }.sortedWith(compareBy({ it.link.places.isEmpty() }, { it.name.lowercase() }))
         } finally {
@@ -209,11 +256,12 @@ class Sync(private val context: Context, private val store: Store, private val c
                 }
                 cloud.upload(account, store.hostApp, upload)
                 index.copyTo(saves, overwrite = true)
+                upload[Rules.companion(remote.name, "library")]?.copyTo(library, overwrite = true)
                 for ((id, s) in sending) {
                     store.setLink(id, store.link(id).copy(lastPhone = s.second, lastCloud = s.second, synced = System.currentTimeMillis()))
                     out.uploaded += s.first
                 }
-            }
+            } else sendTimes(remote, say)
         } finally {
             work.deleteRecursively()
             pieces.deleteRecursively()
@@ -293,12 +341,22 @@ class Sync(private val context: Context, private val store: Store, private val c
         val list = json.optJSONArray("games") ?: return null          // the PC keeps its list to itself
         val known = (0 until list.length()).map { list.getJSONObject(it).getString("id") }
         val new = sent.filterKeys { it !in known }
-        if (new.isEmpty()) return null
         for ((id, name) in new) {
             list.put(JSONObject().put("id", id).put("name", name).put("steam_appid", JSONObject.NULL)
                 .put("updated", System.currentTimeMillis() / 1000.0).put("art", JSONObject()).put("playtimes", JSONObject())
                 .put("last_played", "").put("devices", JSONObject()))
         }
+        var grown = false
+        for (g in (0 until list.length()).map { list.getJSONObject(it) }) {
+            val secs = playtime.seconds(g.getString("id"))
+            val times = g.optJSONObject("playtimes") ?: JSONObject().also { g.put("playtimes", it) }
+            if (secs < times.optDouble(playtime.device, 0.0) + 30) continue        // not worth an upload
+            times.put(playtime.device, secs)
+            val last = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(playtime.lastPlayed(g.getString("id"))))
+            if (last > g.optString("last_played").replace("null", "")) g.put("last_played", last)
+            grown = true
+        }
+        if (new.isEmpty() && !grown) return null
         val file = File(dir, "library.new")
         ZipOutputStream(file.outputStream()).use {
             it.putNextEntry(ZipEntry("library.json"))

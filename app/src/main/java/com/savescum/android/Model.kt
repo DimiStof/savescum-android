@@ -40,8 +40,16 @@ class Model(app: Application) : AndroidViewModel(app) {
     var note by mutableStateOf<String?>(null)
     val asking = mutableStateListOf<Game>()
 
-    var hidden by mutableStateOf(store.hidden)
+    private var hidden by mutableStateOf(store.hidden)
+    private var unhidden by mutableStateOf(store.unhidden)
+    val playtime = Playtime(app)
+    var canCount by mutableStateOf(playtime.allowed)
         private set
+    /** Uploading this game would replace changes made somewhere else. */
+    var sureToUpload by mutableStateOf<Game?>(null)
+
+    /** Hidden here, or on the PC unless it was brought back here. */
+    fun isHidden(g: Game) = g.id in hidden || (g.hiddenOnPc && g.id !in unhidden)
     /** Looking at the hidden games instead of the others. */
     var showHidden by mutableStateOf(false)
 
@@ -52,7 +60,11 @@ class Model(app: Application) : AndroidViewModel(app) {
     private var signIn: Job? = null
 
     init {
-        viewModelScope.launch { games = sync.games() }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { playtime.count(store.apps) }
+            load()
+        }
+        Playtime.schedule(app)
         if (store.account != null && store.playing == null) refresh()
     }
 
@@ -77,12 +89,41 @@ class Model(app: Application) : AndroidViewModel(app) {
             } finally {
                 busy = null
                 skip = null
-                games = sync.games()
+                load()
             }
         }
     }
 
-    fun refresh() = work("Checking Steam Cloud…") { sync.refresh { busy = it } }
+    private suspend fun load() {
+        games = sync.games()
+        // Once the PC shows a game again, bringing it back here no longer means anything
+        val stale = unhidden.filter { id -> games.none { it.id == id && it.hiddenOnPc } }
+        if (stale.isNotEmpty() && games.isNotEmpty()) { unhidden = unhidden - stale.toSet(); store.unhidden = unhidden }
+    }
+
+    fun refresh() = work("Checking Steam Cloud…") {
+        withContext(Dispatchers.IO) { playtime.count(store.apps) }
+        sync.refresh { busy = it }
+    }
+
+    /** Sends this phone's save whatever the cloud has, after a warning if that would replace something newer. */
+    fun upload(game: Game) = work("Checking Steam Cloud…") {
+        when (sync.compare(game.id) { busy = it }) {
+            Sync.Compare.NOTHING_HERE -> message = "No save to upload" to "There's no save for ${game.name} on this phone yet."
+            Sync.Compare.SAME -> note = "The cloud already has this save"
+            Sync.Compare.CLOUD_CHANGED -> { games = sync.games(); sureToUpload = game(game.id) }
+            Sync.Compare.SAFE -> uploadNow(game)
+        }
+    }
+
+    fun uploadAnyway(game: Game) { sureToUpload = null; work("Checking Steam Cloud…") { uploadNow(game) } }
+
+    private suspend fun uploadNow(game: Game) {
+        val r = sync.sync(listOf(game.id), mapOf(game.id to Keep.PHONE)) { busy = it }
+        asking.removeAll { it.id == game.id }
+        if (r.problems.isNotEmpty()) message = "It wasn't uploaded" to r.problems.joinToString("\n\n")
+        else note = if (r.uploaded.isEmpty()) "The cloud already has this save" else "Uploaded ${game.name}'s save"
+    }
 
     fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), after: () -> Unit = {}) = work("Checking Steam Cloud…") {
         val r = sync.sync(ids, choices) { busy = it }
@@ -183,8 +224,10 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun hide(ids: Collection<String>, hide: Boolean = true) {
         if (ids.isEmpty()) return
         hidden = if (hide) hidden + ids else hidden - ids.toSet()
+        unhidden = if (hide) unhidden - ids.toSet() else unhidden + ids.filter { game(it)?.hiddenOnPc == true }
         store.hidden = hidden
-        if (hidden.isEmpty()) showHidden = false
+        store.unhidden = unhidden
+        if (games.none { isHidden(it) }) showHidden = false
         val what = if (ids.size == 1) game(ids.first())?.name ?: "1 game" else "${ids.size} games"
         note = if (hide) "Hid $what. To see hidden games, open the menu" else "$what is back in your list"
     }
@@ -202,7 +245,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         back()
     }
 
-    private fun reload() { viewModelScope.launch { games = sync.games() } }
+    private fun reload() { viewModelScope.launch { load() } }
 
     // ── Playing ──
 
@@ -216,6 +259,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
         fun start() {
             store.playing = game.id
+            playtime.started(game.id)
             getApplication<Application>().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         val job = sync(listOf(game.id)) { start() } ?: return
@@ -238,7 +282,20 @@ class Model(app: Application) : AndroidViewModel(app) {
         if (left && id != null && store.account != null && busy == null) {
             store.playing = null
             left = false
-            sync(listOf(id))
+            playtime.ended()
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) { playtime.count(store.apps) }
+                sync(listOf(id))
+            }
+        } else if (store.account != null && busy == null) viewModelScope.launch {
+            // A game opened from the home screen may have been played meanwhile
+            val grew = withContext(Dispatchers.IO) {
+                val before = store.apps.keys.sumOf { playtime.seconds(it) }
+                playtime.count(store.apps)
+                store.apps.keys.sumOf { playtime.seconds(it) } - before
+            }
+            if (grew >= 30) refresh() else if (grew > 0) load()
         }
+        canCount = playtime.allowed
     }
 }

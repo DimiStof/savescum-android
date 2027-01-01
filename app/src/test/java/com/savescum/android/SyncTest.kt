@@ -98,6 +98,18 @@ class SyncTest {
         assertEquals(setOf("s/ps3/home/savedata/y", "s/ps2/card"), Rules.localFiles(listOf(Place("s", dir.path)), t).keys)
     }
 
+    @Test fun countsTimeOnScreen() {
+        fun e(t: Long, k: Int, p: String = "g", s: String = "a") = Playtime.Event(t, k, p, s)
+        fun on(vararg l: Playtime.Event) = Playtime.onScreen(l.toList(), "g", 1000)
+        assertEquals(listOf(10L to 50L), on(e(10, 1), e(50, 2)))
+        assertEquals(listOf(10L to 30L, 40L to 1000L), on(e(10, 1), e(30, 16), e(40, 1)))                     // screen off, back on, still open
+        assertEquals(listOf(10L to 60L), on(e(10, 1), e(20, 1, s = "b"), e(21, 2), e(60, 2, s = "b")))       // moved between its own screens
+        assertEquals(listOf(10L to 30L), on(e(10, 1), e(30, 1, "other"), e(31, 2)))
+        assertEquals(listOf(10L to 20L), on(e(10, 1), e(20, 26), e(500, 27)))
+        assertEquals(emptyList<Pair<Long, Long>>(), on(e(10, 2), e(20, 1, "other")))
+        assertTrue(Playtime.hasManyGames("com.retroarch.aarch64") && Playtime.hasManyGames("org.ppsspp.ppsspp") && !Playtime.hasManyGames("com.usm.android"))
+    }
+
     @Test fun names() {
         val n = "%WinMyDocuments%JustCause/Saves/JCSaves/cloudsave.dat"
         assertEquals("%WinMyDocuments%JustCause/Saves/JCSaves/cloudlibrary.dat", Rules.companion(n, "library"))

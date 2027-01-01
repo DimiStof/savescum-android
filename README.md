@@ -11,6 +11,8 @@ Ticks set on the PC (which files in a folder to back up) are followed here too.
 
 Hold a game to hide it on this phone. Hidden games are in the menu.
 
+Playtime on the phone counts towards the total, once you allow **Usage access**. Time in apps that run many games, such as emulators, only counts when the game is started with **Play**.
+
 A sync only replaces a save that hasn't changed since the last one. If both sides changed, it asks.
 Replaced saves are kept under **Older copies**.
 

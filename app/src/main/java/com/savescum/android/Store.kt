@@ -65,6 +65,14 @@ class Store(context: Context) {
         get() = json.optJSONArray("hidden")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
         set(v) { json.put("hidden", JSONArray(v.toList())); save() }
 
+    /** Hidden on the PC, but wanted on this phone anyway. */
+    var unhidden: Set<String>
+        get() = json.optJSONArray("unhidden")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        set(v) { json.put("unhidden", JSONArray(v.toList())); save() }
+
+    /** The app that plays each game, where one was chosen. */
+    val apps: Map<String, String> get() = linkedGames.associateWith { link(it).app }.filterValues { it.isNotEmpty() }
+
     var account: Account?
         get() = runCatching {
             Account(json.getString("account"), unlock(json.getString("token")))

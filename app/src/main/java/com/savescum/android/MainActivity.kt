@@ -108,6 +108,18 @@ class MainActivity : ComponentActivity() {
         } else requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE), 1)
     }
 
+    private fun askForUsage() {
+        m.message = "Allow Usage access" to "Find SaveScum in the list and turn it on, then come back. Counting starts from then.\n\nIf Android says the " +
+            "setting is restricted, open App info for SaveScum, tap the three dots, choose Allow restricted settings, and try again."
+        leaving = true
+    }
+    private var leaving = false
+
+    private fun openUsage() {
+        val page = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName"))
+        runCatching { startActivity(page) }.onFailure { runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } }
+    }
+
     @Composable
     private fun Root() {
         BackHandler(m.stack.size > 1) { m.back() }
@@ -134,11 +146,18 @@ class MainActivity : ComponentActivity() {
             })
         }
         if (m.busy == null) m.asking.firstOrNull()?.let { Ask(it) }
+        if (m.busy == null) m.sureToUpload?.let { SureToUpload(it) }
         m.message?.let { (title, text) ->
-            AlertDialog({ m.message = null }, { TextButton({ m.message = null }) { Text("OK") } },
+            AlertDialog({ m.message = null; leaving = false }, { TextButton({ m.message = null; if (leaving) { leaving = false; openUsage() } }) { Text("OK") } },
                 title = { Text(title) }, text = { Text(text, Modifier.verticalScroll(rememberScrollState())) })
         }
     }
+
+    @Composable
+    private fun SureToUpload(g: Game) = AlertDialog({ m.sureToUpload = null }, title = { Text("Replace the cloud's save?") },
+        text = { Text("The cloud has a save for ${g.name} that this phone hasn't seen, from ${g.saved.replace('T', ' ').ifEmpty { "an unknown time" }}. " +
+            "Uploading replaces it with this phone's save, on all your devices.") },
+        confirmButton = { TextButton({ m.uploadAnyway(g) }) { Text("Replace it") } }, dismissButton = { TextButton({ m.sureToUpload = null }) { Text("Cancel") } })
 
     @Composable
     private fun Ask(g: Game) {
@@ -235,10 +254,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         var menu by remember { mutableStateOf(false) }
-        val games = m.games.filter { (it.id in m.hidden) == m.showHidden }
+        val games = m.games.filter { m.isHidden(it) == m.showHidden }
         val linked = if (m.showHidden) emptyList() else games.filter { it.link.places.isNotEmpty() }
         val notSetUp = if (m.showHidden) emptyList() else games.filter { it.link.places.isEmpty() }
-        val hiddenCount = m.games.count { it.id in m.hidden }
+        val hiddenCount = m.games.count { m.isHidden(it) }
         BackHandler(m.showHidden) { m.showHidden = false }
         LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -292,7 +311,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HoldDialog(g: Game) {
-        val gone = g.id in m.hidden
+        val gone = m.isHidden(g)
         AlertDialog({ held = null }, title = { Text(g.name) },
             text = { Text(if (gone) "Put this game back in your list?" else "Hide this game on this phone? It stays on your PC and in the cloud" +
                 (if (g.link.places.isEmpty()) "." else ", but this phone stops syncing it.")) },
@@ -392,13 +411,17 @@ class MainActivity : ComponentActivity() {
                 Text(status(g), fontWeight = FontWeight.SemiBold, color = if (g.link.places.isEmpty()) Warn else Color.White)
                 Text(if (g.inCloud) "Cloud save: ${Formatter.formatShortFileSize(this@MainActivity, g.cloudSize)}" else "Nothing in the cloud yet", color = Dim)
                 if (g.saved.isNotEmpty()) Text("Backed up ${g.saved.replace('T', ' ').take(16)}", color = Dim)
-                if (g.hours > 0) Text("Played %.1f hours".format(g.hours), color = Dim)
+                if (g.hours > 0) Text("Played ${time(g.hours)}", color = Dim)
+                if (g.phoneHours > 0) Text("On this phone ${time(g.phoneHours)}", color = Dim)
             }
         }
         Spacer(Modifier.height(14.dp))
         if (!canReadFiles) Option(Icons.Default.Folder, "Allow access to your files", "Needed to reach the game's saves", Warn) { askForFiles() }
         if (g.link.app.isNotEmpty()) Option(Icons.Default.PlayArrow, "Play", "Gets the newest save first, and backs up when you come back here", on = ready) { m.play(g) }
         Option(Icons.Default.Sync, "Sync now", "Only replaces a save that hasn't changed since the last sync, or asks", on = ready) { m.sync(listOf(g.id)) }
+        val saves by produceState(false, g) { value = m.sync.hasSaves(g) }
+        Option(Icons.Default.CloudUpload, "Upload to cloud", if (ready && !saves) "There's no save on this phone yet" else "Replaces the cloud's save with this phone's",
+            on = ready && saves) { m.upload(g) }
 
         Head("Where it saves on this phone")
         val roots = g.roots.ifEmpty { g.link.places.map { it.root } }
@@ -415,12 +438,20 @@ class MainActivity : ComponentActivity() {
 
         Head("More")
         Option(Icons.Default.Apps, if (g.link.app.isEmpty()) "Choose the app that plays it" else "App: ${appName(g.link.app)}", "Adds a Play button that syncs for you") { m.go(Screen.Apps(g.id)) }
+        if (g.link.app.isNotEmpty()) {
+            val many = Playtime.hasManyGames(g.link.app) || m.games.count { it.link.app == g.link.app } > 1
+            if (m.canCount) Option(Icons.Default.Timer, "Counting playtime", if (many) "Only when you start it with Play, as this app runs several games" else
+                "Whenever it's on screen, however you open it") {}
+            else Option(Icons.Default.Timer, "Count playtime", "Allow Usage access, so SaveScum can see how long it's on screen", Warn) { askForUsage() }
+        }
         Option(Icons.Default.History, "Older copies", "Saves that a sync replaced on this phone", on = ready) { m.go(Screen.Copies(g.id)) }
         if (g.link.places.isNotEmpty()) Option(Icons.Default.LinkOff, "Remove from this phone", "Stops syncing it here. No saves are deleted") { m.forget(g.id) }
-        if (g.id in m.hidden) Option(Icons.Default.Visibility, "Unhide this game", "Puts it back in your list") { m.hide(listOf(g.id), false); m.back() }
+        if (m.isHidden(g)) Option(Icons.Default.Visibility, "Unhide this game", "Puts it back in your list") { m.hide(listOf(g.id), false); m.back() }
         else Option(Icons.Default.VisibilityOff, "Hide this game", "For games you don't play on this phone. Nothing is deleted") { m.hide(listOf(g.id)); m.back() }
         Spacer(Modifier.height(24.dp))
     }
+
+    private fun time(hours: Double) = (hours * 60).toInt().let { m -> if (m >= 60) "${m / 60}h ${m % 60}m" else "$m min" }
 
     private fun appName(pkg: String) = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault("not installed")
 

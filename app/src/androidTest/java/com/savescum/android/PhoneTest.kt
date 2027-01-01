@@ -149,6 +149,46 @@ class PhoneTest {
         assertEquals(2, go().downloaded.size)
         assertEquals("pc 2", File(phone, "two/x").readText())
 
+        // Uploading this phone's save
+        assertEquals(Sync.Compare.SAME, sync.compare("g2") {})
+        File(phone, "two/x").writeText("phone 9")
+        assertEquals(Sync.Compare.SAFE, sync.compare("g2") {})
+        otherDevice("pc 9")
+        assertEquals(Sync.Compare.CLOUD_CHANGED, sync.compare("g2") {})
+        assertEquals(listOf("Two"), go("g2" to Keep.PHONE).uploaded)
+        assertEquals(Sync.Compare.SAME, sync.compare("g2") {})
+        store.setLink("none", Link(listOf(Place("Nope", File(phone, "nope").path)), name = "None"))
+        assertEquals(Sync.Compare.NOTHING_HERE, sync.compare("none") {})
+        store.setLink("none", null)
+
+        // Playtime joins the PC's, and uploads without a save changing
+        fun library(edit: (org.json.JSONObject) -> Unit = {}): org.json.JSONObject {
+            val f = cloud.files.getOrPut(MAIN.replace("cloudsave", "cloudlibrary")) { File(cloud.main.parentFile, "lib") }
+            val json = if (f.exists()) java.util.zip.ZipFile(f).use { z -> org.json.JSONObject(z.getInputStream(z.getEntry("library.json")).readBytes().decodeToString()) }
+                else org.json.JSONObject("""{"games":[{"id":"g1","name":"Moon: Harbour","hidden":true,"playtimes":{"PC":3600},"last_played":""},{"id":"g2","name":"Two","playtimes":{"PC":60}}]}""")
+            edit(json)
+            java.util.zip.ZipOutputStream(f.outputStream()).use { it.putNextEntry(java.util.zip.ZipEntry("library.json")); it.write(json.toString().toByteArray()) }
+            return json
+        }
+        library()
+        val time = Playtime(app)
+        val uploads = cloud.uploads
+        sync.refresh {}
+        assertEquals(uploads, cloud.uploads)
+        assertTrue(sync.games().first { it.id == "g1" }.hiddenOnPc && !sync.games().first { it.id == "g2" }.hiddenOnPc)
+        File(app.filesDir, "playtime.json").let { f -> f.writeText(org.json.JSONObject(f.readText()).apply {
+            getJSONObject("games").put("g1", org.json.JSONObject().put("ms", 1_800_000).put("last", System.currentTimeMillis())) }.toString()) }
+        assertEquals(1.5, sync.games().first { it.id == "g1" }.hours, 0.001)
+        assertEquals(2, go().same.size)
+        assertEquals(uploads + 1, cloud.uploads)
+        val entry = library().getJSONArray("games").getJSONObject(0)
+        assertEquals(1800, entry.getJSONObject("playtimes").getInt(time.device))
+        assertEquals(3600, entry.getJSONObject("playtimes").getInt("PC"))
+        assertTrue(entry.getString("last_played").startsWith("20"))
+        sync.refresh {}
+        assertEquals(uploads + 1, cloud.uploads)
+        cloud.files.remove(MAIN.replace("cloudsave", "cloudlibrary"))
+
         File(phone, "new").mkdirs(); File(phone, "new/n.sav").writeText("n")
         val id = sync.addGame("Brand New", listOf(File(phone, "new").path))
         assertEquals(listOf("Brand New"), sync.sync(listOf(id)) {}.uploaded)
@@ -198,6 +238,35 @@ class PhoneTest {
         shot("1signin")
     }
 
+    /** Real time on screen, from Android's own history. */
+    @Test fun b_playtime() {
+        ui.executeShellCommand("appops set ${app.packageName} GET_USAGE_STATS allow")
+        val time = Playtime(app)
+        val deskClock = "com.android.settings"
+        assertTrue(time.allowed)
+        time.count(mapOf("a" to deskClock))
+        assertEquals(0, time.seconds("a"))
+        ui.pressHome(); Thread.sleep(1500)
+        ui.executeShellCommand("am start -W -a android.settings.SETTINGS")
+        Thread.sleep(8000)
+        ui.pressHome(); Thread.sleep(6000)
+        time.count(mapOf("a" to deskClock))
+        assertTrue("${time.seconds("a")}", time.seconds("a") in 6..12)
+        val first = time.seconds("a")
+        time.count(mapOf("a" to deskClock))
+        assertEquals(first, time.seconds("a"))
+        // Two games in one app: only the one that was started counts
+        time.count(mapOf("a" to deskClock, "b" to deskClock))
+        time.started("b")
+        ui.executeShellCommand("am start -W -a android.settings.SETTINGS")
+        Thread.sleep(6000)
+        ui.pressHome(); Thread.sleep(3000)
+        time.ended()
+        time.count(mapOf("a" to deskClock, "b" to deskClock))
+        assertEquals(first, time.seconds("a"))
+        assertTrue("${time.seconds("b")}", time.seconds("b") in 4..10)
+    }
+
     @Test fun c_screens() {
         val cloud = File(app.filesDir, "cloud").apply { mkdirs() }
         pc { n -> File(cloud, if (n == "cloudsave.dat") "saves.index" else n) }
@@ -221,6 +290,7 @@ class PhoneTest {
             tap("Use this folder")
             see("${phone.path}/saves")
             shot("5linked")
+            see("Upload to cloud")
             tap("Choose the app that plays it")
             see("Which app plays it?"); see("com.")
             ui.pressBack(); see("Where it saves on this phone")
