@@ -127,7 +127,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         m.busy?.let { text ->
-            AlertDialog(onDismissRequest = {}, confirmButton = {}, text = {
+            AlertDialog(onDismissRequest = {}, confirmButton = { m.skip?.let { TextButton(it) { Text("Skip and play") } } }, text = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(28.dp)); Spacer(Modifier.width(18.dp)); Text(text)
                 }

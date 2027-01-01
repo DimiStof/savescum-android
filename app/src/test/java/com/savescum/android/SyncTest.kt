@@ -11,38 +11,66 @@ import java.io.File
 class SyncTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private fun fromPc() = tmp.newFile().also { out ->
-        javaClass.getResourceAsStream("/from_pc.dat")!!.use { i -> out.outputStream().use { i.copyTo(it) } }
+    /** A backup made by the PC program, with its pieces cut small. */
+    private fun fromPc() = tmp.newFolder().also { dir ->
+        for (n in javaClass.getResource("/from_pc/list.txt")!!.readText().trim().lines())
+            File(dir, n).writeBytes(javaClass.getResource("/from_pc/$n")!!.readBytes())
+    }
+    private fun read(dir: File, b: Backup, i: Backup.Item) = i.parts.fold(ByteArray(0)) { all, p ->
+        all + Backup.unpack(File(dir, "cloudsave_p%04d.dat".format(b.number(p.piece))), p.piece).copyOfRange(p.from, p.from + p.length)
     }
 
     @Test fun readsPcBackup() {
-        val z = SaveZip(fromPc())
-        assertEquals(setOf("g1", "g2"), z.gameIds)
-        assertEquals(listOf("Saves", "Saves~2", "one.sav"), z.roots("g1"))
-        assertEquals("Moon: Harbour", z.manifest.getJSONObject("g1").getString("name"))
-        assertTrue(z.isSingleFile("g1", "one.sav"))
-        assertEquals(4, z.hashes("g1", z.roots("g1")).size)
-        assertEquals(setOf("one.sav"), z.hashes("g1", listOf("one.sav")).keys)
+        val dir = fromPc()
+        val b = Backup(File(dir, "cloudsave.dat"))
+        assertEquals(setOf("g1", "g2"), b.gameIds)
+        assertEquals(listOf("Saves", "Saves~2", "one.sav"), b.roots("g1"))
+        assertEquals("Moon: Harbour", b.name("g1"))
+        assertTrue(b.isSingleFile("g1", "one.sav") && !b.isSingleFile("g1", "Saves"))
+        assertEquals(setOf("one.sav"), b.hashes("g1", listOf("one.sav")).keys)
+        for (g in b.gameIds) for (i in b.items(g)) assertEquals(i.path, i.sha, Backup.sha1(read(dir, b, i).inputStream()))
+        assertTrue(b.items("g2").any { it.parts.size > 2 })
     }
 
-    @Test fun roundTripKeepsOthers() {
-        val pc = fromPc()
-        val z = SaveZip(pc)
-        val dir = tmp.newFolder("phone", "saves")
-        val places = listOf(Place("Saves", dir.path))
-        z.items("g1").forEach { i -> Rules.target(places, i.name.substringAfter('/'))?.let { z.extract(i, it) } }
-        assertEquals(z.hashes("g1", listOf("Saves")), Rules.localFiles(places).mapValues { SaveZip.sha1(it.value) })
-        File(dir, "deep/é b.sav").apply { parentFile!!.mkdirs(); writeText("from phone") }
-        File(dir, "a.sav").delete()
+    @Test fun changesOnlyWhatChanged() {
+        val dir = fromPc()
+        val b = Backup(File(dir, "cloudsave.dat"))
+        // The phone has g2, with one spot of its large file changed and a new file
+        val phone = tmp.newFolder("Two")
+        for (i in b.items("g2")) File(phone, i.path.substringAfter('/')).apply { parentFile!!.mkdirs(); writeBytes(read(dir, b, i)) }
+        val files = { Rules.localFiles(listOf(Place("Two", phone.path))) }
+        val hashes = { files().mapValues { Backup.sha1(it.value) } }
+        assertEquals(b.hashes("g2", listOf("Two")), hashes())
+        assertTrue(b.Change(tmp.newFolder()).run { put("g2", "Two", listOf("Two"), files(), hashes(), "x"); save(tmp.newFile()) }.isEmpty())
 
-        val out = File(System.getProperty("user.dir"), "build/from_phone.dat").apply { parentFile!!.mkdirs() }
-        z.writeWith(out, "g1", "Moon: Harbour", listOf("Saves"), Rules.localFiles(places), "2026-12-31T21:00:00")
-        val n = SaveZip(out)
-        assertEquals(z.hashes("g2", z.roots("g2")), n.hashes("g2", n.roots("g2")))
-        assertEquals(z.hashes("g1", listOf("Saves~2", "one.sav")), n.hashes("g1", listOf("Saves~2", "one.sav")))
-        assertEquals(z.roots("g1"), n.roots("g1"))
-        assertTrue("Saves/deep/é b.sav" in n.hashes("g1", listOf("Saves")))
-        assertTrue("Saves/a.sav" !in n.hashes("g1", listOf("Saves")))
+        java.io.RandomAccessFile(File(phone, "big"), "rw").use { it.seek(60_000); it.write(7); it.write(8) }
+        File(phone, "deep/é b.sav").apply { parentFile!!.mkdirs(); writeText("from phone") }
+        val out = File(System.getProperty("user.dir"), "build/from_phone").apply { deleteRecursively(); mkdirs() }
+        dir.listFiles()!!.forEach { it.copyTo(File(out, it.name)) }
+        val change = b.Change(tmp.newFolder())
+        change.put("g2", "Two", listOf("Two"), files(), hashes(), "2026-12-31T21:00:00")
+        val new = change.save(File(out, "cloudsave.dat"))
+        assertEquals(2, new.size)           // one piece of the large file, one for the new file
+        new.forEach { (n, f) -> f.copyTo(File(out, "cloudsave_p%04d.dat".format(n)), overwrite = true) }
+        val n = Backup(File(out, "cloudsave.dat"))
+        assertEquals(hashes(), n.hashes("g2", listOf("Two")))
+        assertEquals(b.items("g1").toSet(), n.items("g1").toSet())
+        for (g in n.gameIds) for (i in n.items(g)) assertEquals(i.sha, Backup.sha1(read(out, n, i).inputStream()))
+
+        // One of several save locations
+        val one = tmp.newFile("one.sav").apply { writeText("1") }
+        val c = b.Change(tmp.newFolder())
+        c.put("g1", "Moon", listOf("one.sav"), mapOf("one.sav" to one), mapOf("one.sav" to Backup.sha1(one)), "x")
+        val o = Backup(tmp.newFile().also { c.save(it) })
+        assertEquals(b.roots("g1"), o.roots("g1"))
+        assertEquals(b.hashes("g1", listOf("Saves", "Saves~2")), o.hashes("g1", listOf("Saves", "Saves~2")))
+        assertTrue(runCatching { c.put("g1", "Moon", listOf("one.sav"), mapOf("one.sav" to one), mapOf("one.sav" to "no"), "x") }.exceptionOrNull() is Trouble)
+    }
+
+    @Test fun refusesOldAndDamaged() {
+        assertTrue(runCatching { Backup(tmp.newFile().apply { writeText("PK old") }).json }.exceptionOrNull()!!.message!!.contains("older"))
+        assertTrue(runCatching { Backup(tmp.newFile().apply { writeText("junk of some length") }).json }.exceptionOrNull() is Trouble)
+        assertEquals(emptySet<String>(), Backup(File(tmp.root, "none")).gameIds)
     }
 
     @Test fun decides() {
@@ -77,6 +105,11 @@ class SyncTest {
         assertEquals("%X%savescum_library.ship.png", Rules.companion("%X%savescum.ship.png", "library"))
         assertNull(Rules.saveFile("%X%a/savescum_images.sav"))
         assertNull(Rules.saveFile("%X%a/mycloudsave.dat"))
+        assertEquals("%X%a/savescum_p0012.ship.png", Rules.piece("%X%a/savescum.ship.png", 12))
+        assertEquals(12, Rules.pieceNumber("%X%a/savescum.ship.png", "%X%a/savescum_p0012.ship.png"))
+        assertNull(Rules.pieceNumber("%X%a/savescum.ship.png", "%X%a/savescum_images.ship.png"))
+        assertNull(Rules.pieceNumber("%X%a/savescum.ship.png", "%X%a/my ship.ship.png"))
+        assertNull(Rules.saveFile("%X%a/savescum_p0012.ship.png"))
         assertEquals(listOf("s", "s~2"), Rules.rootNames(listOf("/a/s", "/b/s")).map { it.root })
         assertNull(Rules.target(listOf(Place("s", "/a")), "s/../../x"))
         assertNull(Rules.target(listOf(Place("s", "/a")), "other/x"))

@@ -2,6 +2,8 @@ package com.savescum.android
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,7 +44,9 @@ class Outcome {
 /** Ties the phone's saves, the cloud backup and the PC's game list together. */
 class Sync(private val context: Context, private val store: Store, private val cloud: Cloud = Steam) {
     private val dir = File(context.filesDir, "cloud").apply { mkdirs() }
-    private val saves = File(dir, "saves.zip")
+    private val saves = File(dir, "saves.index")
+    private val pieces = File(dir, "pieces")          // downloaded ones, only kept during a sync
+    private var listed = emptyList<CloudFile>()
     private val library = File(dir, "library.zip")
     private val images = File(dir, "images.zip")
     private val art = File(context.filesDir, "art").apply { mkdirs() }
@@ -56,6 +60,7 @@ class Sync(private val context: Context, private val store: Store, private val c
         val account = store.account ?: throw Trouble("Sign in to Steam first.", signedOut = true)
         say("Checking Steam Cloud…")
         val files = cloud.list(account, store.hostApp)
+        listed = files
         val main = files.firstOrNull { Rules.saveFile(it.name) != null } ?: throw Trouble(
             "There's no SaveScum backup in ${store.hostName}'s cloud. On your PC, back up a game, then open and close SaveScum " +
                 "through Steam. Also check that both use the same Steam game.")
@@ -73,7 +78,7 @@ class Sync(private val context: Context, private val store: Store, private val c
     }
 
     private suspend fun fetch(account: Account, from: CloudFile, to: File) {
-        if (!to.exists() || SaveZip.sha1(to) != from.sha) cloud.download(account, store.hostApp, from, to)
+        if (!to.exists() || Backup.sha1(to) != from.sha) cloud.download(account, store.hostApp, from, to)
     }
 
     private fun libraryJson(): JSONObject? = runCatching {
@@ -82,25 +87,24 @@ class Sync(private val context: Context, private val store: Store, private val c
 
     /** Everything to show: games from the PC's list, the backup, and any added on this phone. */
     suspend fun games(): List<Game> = withContext(Dispatchers.IO) {
-        val zip = SaveZip(saves)
+        val zip = Backup(saves)
         val lib = libraryJson()?.optJSONArray("games") ?: JSONArray()
         val listed = (0 until lib.length()).map { lib.getJSONObject(it) }.associateBy { it.getString("id") }
         val pictures = runCatching { ZipFile(images) }.getOrNull()
         try {
             (listed.keys + zip.gameIds + store.linkedGames).map { id ->
                 val entry = listed[id]
-                val manifest = zip.manifest.optJSONObject(id)
                 val link = store.link(id)
                 val items = zip.items(id)
                 val times = entry?.optJSONObject("playtimes")
                 Game(
                     id = id,
-                    name = entry?.optString("name")?.ifEmpty { null } ?: manifest?.optString("name")?.ifEmpty { null } ?: link.name.ifEmpty { id },
+                    name = entry?.optString("name")?.ifEmpty { null } ?: zip.name(id).ifEmpty { null } ?: link.name.ifEmpty { id },
                     art = picture(entry?.optJSONObject("art"), pictures),
                     hours = times?.keys()?.asSequence()?.sumOf { times.optDouble(it, 0.0) }?.div(3600) ?: 0.0,
                     inCloud = items.isNotEmpty(),
                     cloudSize = items.sumOf { it.size },
-                    saved = manifest?.optString("saved").orEmpty(),
+                    saved = zip.saved(id),
                     roots = zip.roots(id),
                     link = link,
                     ticks = ticks(entry?.optJSONObject("choices")),
@@ -127,7 +131,7 @@ class Sync(private val context: Context, private val store: Store, private val c
         return file
     }
 
-    fun isSingleFile(game: String, root: String) = SaveZip(saves).isSingleFile(game, root)
+    fun isSingleFile(game: String, root: String) = Backup(saves).isSingleFile(game, root)
 
     /** Brings games into line. [choices] answers the ones where both sides changed. */
     suspend fun sync(ids: Collection<String>, choices: Map<String, Keep> = emptyMap(), say: (String) -> Unit): Outcome =
@@ -136,75 +140,148 @@ class Sync(private val context: Context, private val store: Store, private val c
     private suspend fun syncLocked(ids: Collection<String>, choices: Map<String, Keep>, say: (String) -> Unit): Outcome {
         val remote = refreshLocked(say)
         val out = Outcome()
-        var current = saves                     // grows as games to upload are added
-        val sending = mutableMapOf<String, Triple<String, String, String>>()    // id: name, phone state, cloud state
+        val backup = Backup(saves)
         val work = File(dir, "work").apply { deleteRecursively(); mkdirs() }
+        val change = backup.Change(work)
+        val sending = mutableMapOf<String, Pair<String, String>>()    // id: name, state on both sides
+        val job = currentCoroutineContext()
+        val hash = { f: File -> Backup.sha1(f) { job.ensureActive() } }
 
-        for (game in games().filter { it.id in ids && it.link.places.isNotEmpty() }) {
-            say("Checking ${game.name}…")
-            val zip = SaveZip(current)
-            val link = game.link
-            val roots = link.places.map { it.root }
-            try {
-                val files = Rules.localFiles(link.places, game.ticks)
-                val phone = Rules.state(files.mapValues { SaveZip.sha1(it.value) })
-                val there = Rules.state(zip.hashes(game.id, roots).filterKeys { Rules.ticked(game.ticks, it) })
-                var move = Rules.decide(phone, there, link.lastPhone, link.lastCloud)
-                when (choices[game.id]) {
-                    Keep.PHONE -> if (phone.isNotEmpty() && phone != there) move = Move.UPLOAD
-                    Keep.CLOUD -> if (there.isNotEmpty() && phone != there) move = Move.DOWNLOAD
-                    null -> Unit
-                }
-                when (move) {
-                    Move.NOTHING -> out.problems += "${game.name} has no saves here or in the cloud yet."
-                    Move.SAME -> {
-                        done(game, link.lastPhone?.takeIf { it == phone } ?: phone, there)
-                        out.same += game.name
+        try {
+            for (game in games().filter { it.id in ids && it.link.places.isNotEmpty() }) {
+                say("Checking ${game.name}…")
+                val link = game.link
+                val roots = link.places.map { it.root }
+                try {
+                    val files = Rules.localFiles(link.places, game.ticks)
+                    val hashes = files.mapValues { hash(it.value) }
+                    val phone = Rules.state(hashes)
+                    val there = Rules.state(backup.hashes(game.id, roots).filterKeys { Rules.ticked(game.ticks, it) })
+                    var move = Rules.decide(phone, there, link.lastPhone, link.lastCloud)
+                    when (choices[game.id]) {
+                        Keep.PHONE -> if (phone.isNotEmpty() && phone != there) move = Move.UPLOAD
+                        Keep.CLOUD -> if (there.isNotEmpty() && phone != there) move = Move.DOWNLOAD
+                        null -> Unit
                     }
-                    Move.ASK -> out.ask += game
-                    Move.DOWNLOAD -> {
-                        say("Restoring ${game.name}…")
-                        if (files.isNotEmpty()) backUp(game.name, files)
-                        for (item in zip.items(game.id)) {
-                            val inside = item.name.substringAfter('/')
-                            if (Rules.ticked(game.ticks, inside)) Rules.target(link.places, inside)?.let { zip.extract(item, it) }
+                    when (move) {
+                        Move.NOTHING -> out.problems += "${game.name} has no saves here or in the cloud yet."
+                        Move.SAME -> {
+                            done(game, link.lastPhone?.takeIf { it == phone } ?: phone, there)
+                            out.same += game.name
                         }
-                        done(game, Rules.state(Rules.localFiles(link.places, game.ticks).mapValues { SaveZip.sha1(it.value) }), there)
-                        out.downloaded += game.name
+                        Move.ASK -> out.ask += game
+                        Move.DOWNLOAD -> {
+                            restore(backup, remote, game, files, hashes, say)
+                            done(game, Rules.state(Rules.localFiles(link.places, game.ticks).mapValues { Backup.sha1(it.value) }), there)
+                            out.downloaded += game.name
+                        }
+                        Move.UPLOAD -> {
+                            say("Packing ${game.name}…")
+                            change.put(game.id, game.name, roots, files, hashes, now())
+                            sending[game.id] = game.name to phone
+                        }
                     }
-                    Move.UPLOAD -> {
-                        val next = File(work, "${sending.size}.zip")
-                        zip.writeWith(next, game.id, game.name, roots, files, now())
-                        current = next
-                        val sent = Rules.state(SaveZip(next).hashes(game.id, roots))
-                        if (sent != phone) throw Trouble("${game.name}'s saves changed while being read. Close the game and try again.")
-                        sending[game.id] = Triple(game.name, phone, sent)
+                } catch (e: Trouble) {
+                    out.problems += e.message!!
+                } catch (e: java.io.IOException) {
+                    out.problems += "Couldn't use ${game.name}'s save files: ${e.message}"
+                }
+            }
+
+            if (sending.isNotEmpty()) {
+                val account = store.account!!
+                val index = File(work, "index")
+                val new = change.save(index)
+                // Another device may have uploaded while we were working
+                val latest = cloud.list(account, store.hostApp)
+                if (latest.firstOrNull { it.name == remote.name }?.sha != remote.sha) throw Trouble("Another device just changed the backup. Sync again.")
+                say("Uploading to Steam…")
+                val upload = linkedMapOf<String, File>()
+                for ((number, f) in new) upload[Rules.piece(remote.name, number)] = f
+                libraryWith(sending.mapValues { it.value.first })?.let { upload[Rules.companion(remote.name, "library")] = it }
+                upload[remote.name] = index
+                // Pieces nothing uses any more are emptied, which frees their space
+                val used = Backup(index).numbers()
+                val empty = File(work, "empty").apply { writeText("unused") }
+                for (f in latest) {
+                    val number = Rules.pieceNumber(remote.name, f.name) ?: continue
+                    if (number !in used && f.size > empty.length()) upload[f.name] = empty
+                }
+                cloud.upload(account, store.hostApp, upload)
+                index.copyTo(saves, overwrite = true)
+                for ((id, s) in sending) {
+                    store.setLink(id, store.link(id).copy(lastPhone = s.second, lastCloud = s.second, synced = System.currentTimeMillis()))
+                    out.uploaded += s.first
+                }
+            }
+        } finally {
+            work.deleteRecursively()
+            pieces.deleteRecursively()
+        }
+        return out
+    }
+
+    private suspend fun piece(backup: Backup, main: CloudFile, key: String): ByteArray {
+        val file = File(pieces.apply { mkdirs() }, key)
+        if (!file.exists()) {
+            val name = Rules.piece(main.name, backup.number(key))
+            val from = listed.firstOrNull { it.name == name } ?: throw Trouble(Backup.MISSING)
+            cloud.download(store.account!!, store.hostApp, from, file)
+        }
+        return Backup.unpack(file, key)
+    }
+
+    /** Replaces what differs. Everything is downloaded and checked before any save is touched. */
+    private suspend fun restore(backup: Backup, main: CloudFile, game: Game, files: Map<String, File>, hashes: Map<String, String>, say: (String) -> Unit) {
+        val ready = mutableListOf<Triple<File, File, Long>>()       // part, destination, date
+        val replaced = mutableMapOf<String, File>()
+        try {
+            val todo = backup.items(game.id).filter { Rules.ticked(game.ticks, it.path) && hashes[it.path] != it.sha }
+                .mapNotNull { item -> Rules.target(game.link.places, item.path)?.let { item to it } }
+            val total = todo.sumOf { it.first.parts.size }
+            var count = 0
+            var held: Pair<String, ByteArray>? = null
+            for ((item, to) in todo) {
+                to.parentFile?.mkdirs()
+                val part = File(to.parentFile, to.name + ".savescum")
+                ready += Triple(part, to, item.time)
+                val old = files[item.path]?.takeIf { item.parts.size > 1 }
+                part.outputStream().buffered().use { o ->
+                    var at = 0L
+                    for (p in item.parts) {
+                        say("Restoring ${game.name}…" + if (total > 3) " ${++count * 100 / total}%" else "")
+                        currentCoroutineContext().ensureActive()
+                        val raw = held?.takeIf { it.first == p.piece }?.second
+                            ?: old?.let { same(it, at, p) }         // large files often only differ in places
+                            ?: piece(backup, main, p.piece)
+                        held = p.piece to raw
+                        if (p.from + p.length > raw.size) throw Trouble(Backup.MISSING)
+                        o.write(raw, p.from, p.length)
+                        at += p.length
                     }
                 }
-            } catch (e: Trouble) {
-                out.problems += e.message!!
-            } catch (e: java.io.IOException) {
-                out.problems += "Couldn't use ${game.name}'s save files: ${e.message}"
+                if (Backup.sha1(part) != item.sha) throw Trouble("The backup of ${game.name} is damaged, so nothing was changed.")
+                files[item.path]?.let { replaced[item.path] = it }
             }
+            if (replaced.isNotEmpty()) backUp(game.name, replaced)
+            currentCoroutineContext().ensureActive()
+            for ((part, to, time) in ready) {       // nothing in here can be interrupted
+                if (!part.renameTo(to)) {
+                    part.copyTo(to, overwrite = true)
+                    part.delete()
+                }
+                to.setLastModified(time)
+            }
+        } finally {
+            ready.forEach { it.first.delete() }
         }
+    }
 
-        if (sending.isNotEmpty()) {
-            val account = store.account!!
-            // Another device may have uploaded while we were working
-            val latest = cloud.list(account, store.hostApp).firstOrNull { it.name == remote.name }
-            if (latest?.sha != remote.sha) throw Trouble("Another device just changed the backup. Sync again.")
-            say("Uploading to Steam…")
-            val upload = linkedMapOf(remote.name to current)
-            libraryWith(sending.mapValues { it.value.first })?.let { upload[Rules.companion(remote.name, "library")] = it }
-            cloud.upload(account, store.hostApp, upload)
-            current.copyTo(saves, overwrite = true)
-            for ((id, s) in sending) {
-                store.setLink(id, store.link(id).copy(lastPhone = s.second, lastCloud = s.third, synced = System.currentTimeMillis()))
-                out.uploaded += s.first
-            }
-        }
-        work.deleteRecursively()
-        return out
+    /** The part of a file already here, if it's what the backup has. */
+    private fun same(file: File, at: Long, p: Backup.Part): ByteArray? {
+        if (p.from != 0 || at + p.length > file.length()) return null
+        val raw = java.io.RandomAccessFile(file, "r").use { f -> ByteArray(p.length).also { f.seek(at); f.readFully(it) } }
+        return raw.takeIf { Backup.sha1(it.inputStream()) == p.piece }
     }
 
     private fun done(game: Game, phone: String, cloud: String) =
@@ -241,7 +318,11 @@ class Sync(private val context: Context, private val store: Store, private val c
                 z.closeEntry()
             }
         }
-        folder.listFiles()?.sortedBy { it.name }?.dropLast(5)?.forEach { it.delete() }
+        var used = 0L
+        folder.listFiles()?.sortedByDescending { it.name }?.forEachIndexed { n, f ->
+            used += f.length()
+            if (n > 0 && (n >= 5 || used > 1_000_000_000)) f.delete()
+        }
     }
 
     /** Older copies of a game's saves on this phone, newest first. */
@@ -250,21 +331,23 @@ class Sync(private val context: Context, private val store: Store, private val c
 
     fun restoreCopy(copy: File, game: Game) {
         val files = Rules.localFiles(game.link.places, game.ticks)
-        val bytes = copy.readBytes()                 // read first: making a new copy may delete the oldest
+        // Copied first: making a new copy may delete the oldest
+        val kept = copy.copyTo(File(dir, "restoring.zip"), overwrite = true)
         if (files.isNotEmpty()) backUp(game.name, files)
-        java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+        java.util.zip.ZipInputStream(kept.inputStream().buffered()).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
                 Rules.target(game.link.places, e.name)?.let { t -> t.parentFile?.mkdirs(); t.outputStream().use { z.copyTo(it) } }
             }
         }
+        kept.delete()
     }
 
     /** Adds a game from this phone. If the cloud already has it, returns that one for its folders to be matched up. */
     fun addGame(name: String, paths: List<String>): String {
-        val zip = SaveZip(saves)
+        val zip = Backup(saves)
         val lib = libraryJson()?.optJSONArray("games") ?: JSONArray()
-        val names = zip.gameIds.associateWith { zip.manifest.optJSONObject(it)?.optString("name").orEmpty() } +
+        val names = zip.gameIds.associateWith { zip.name(it) } +
             (0 until lib.length()).map { lib.getJSONObject(it) }.associate { it.getString("id") to it.optString("name") }
         val same = names.entries.firstOrNull { Rules.norm(it.value) == Rules.norm(name) }?.key
         if (same != null && zip.roots(same).isNotEmpty()) return same

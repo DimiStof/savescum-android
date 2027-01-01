@@ -1,0 +1,7 @@
+cloudsave.dat
+cloudsave_p0001.dat
+cloudsave_p0002.dat
+cloudsave_p0003.dat
+cloudsave_p0004.dat
+cloudsave_p0005.dat
+cloudsave_p0006.dat

@@ -11,7 +11,7 @@ object Rules {
     /** A single value for a set of files. Empty text means there are none. */
     fun state(hashes: Map<String, String>): String =
         if (hashes.isEmpty()) "" else
-            SaveZip.sha1(hashes.toSortedMap().entries.joinToString("\n") { "${it.key}=${it.value}" }.byteInputStream())
+            Backup.sha1(hashes.toSortedMap().entries.joinToString("\n") { "${it.key}=${it.value}" }.byteInputStream())
 
     /**
      * What to do about a game, from both sides now and how each looked after the last sync.
@@ -89,6 +89,20 @@ object Rules {
         val (folder, ext) = saveFile(saveName) ?: error("not a SaveScum file")
         val stem = saveName.removePrefix(folder).removeSuffix(ext)
         return folder + (if (stem == "cloudsave") "cloud$kind" else "${stem}_$kind") + ext
+    }
+
+    /** The cloud file holding piece [number]. */
+    fun piece(saveName: String, number: Int): String {
+        val (folder, ext) = saveFile(saveName) ?: error("not a SaveScum file")
+        return folder + saveName.removePrefix(folder).removeSuffix(ext) + "_p%04d".format(java.util.Locale.ROOT, number) + ext
+    }
+
+    /** The piece number of a cloud file, or null if it isn't a piece of this backup. */
+    fun pieceNumber(saveName: String, name: String): Int? {
+        val (folder, ext) = saveFile(saveName) ?: return null
+        val start = folder + saveName.removePrefix(folder).removeSuffix(ext) + "_p"
+        if (!name.startsWith(start) || !name.endsWith(ext) || name.length < start.length + ext.length) return null
+        return name.substring(start.length, name.length - ext.length).takeIf { it.length >= 4 }?.toIntOrNull()
     }
 
     fun norm(name: String) = name.lowercase().replace("&", "and").filter { it in 'a'..'z' || it in '0'..'9' }

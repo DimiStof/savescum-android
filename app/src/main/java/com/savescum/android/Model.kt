@@ -34,6 +34,8 @@ class Model(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(if (store.account == null) Screen.SignIn else Screen.Home)
     var games by mutableStateOf<List<Game>>(emptyList())
     var busy by mutableStateOf<String?>(null)
+    /** Stops what's going on, when there's something to skip. */
+    var skip by mutableStateOf<(() -> Unit)?>(null)
     var message by mutableStateOf<Pair<String, String>?>(null)
     var note by mutableStateOf<String?>(null)
     val asking = mutableStateListOf<Game>()
@@ -58,10 +60,10 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     fun game(id: String) = games.firstOrNull { it.id == id }
 
-    private fun work(first: String, quiet: Boolean = false, block: suspend () -> Unit) {
-        if (busy != null) return
+    private fun work(first: String, quiet: Boolean = false, block: suspend () -> Unit): Job? {
+        if (busy != null) return null
         busy = first
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
@@ -74,6 +76,7 @@ class Model(app: Application) : AndroidViewModel(app) {
                 message = "Something went wrong" to (e.message ?: e.javaClass.simpleName)
             } finally {
                 busy = null
+                skip = null
                 games = sync.games()
             }
         }
@@ -211,9 +214,20 @@ class Model(app: Application) : AndroidViewModel(app) {
             message = "Can't open it" to "That app isn't installed any more. Choose it again."
             return
         }
-        sync(listOf(game.id)) {
+        fun start() {
             store.playing = game.id
             getApplication<Application>().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        val job = sync(listOf(game.id)) { start() } ?: return
+        skip = {
+            skip = null
+            busy = "Skipping…"
+            job.cancel()
+            viewModelScope.launch {
+                job.join()          // it may be putting files in place
+                games = sync.games()
+                start()
+            }
         }
     }
 

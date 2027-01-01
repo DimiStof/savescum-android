@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -23,13 +24,17 @@ private const val MAIN = "%WinMyDocuments%JustCause/Saves/JCSaves/cloudsave.dat"
 private class FakeCloud(private val dir: File) : Cloud {
     var uploads = 0
     var beforeUpload: () -> Unit = {}
+    var slow = 0L
+    var last = emptySet<String>()
+    val downloads = mutableListOf<String>()
     val main = File(dir, "0")
-    private val files = linkedMapOf(MAIN to main)
+    val files = linkedMapOf(MAIN to main)
     override suspend fun list(account: Account, app: Int) =
-        files.map { (n, f) -> CloudFile(n, SaveZip.sha1(f), 0, f.length().toInt()) }.also { beforeUpload() }
-    override suspend fun download(account: Account, app: Int, file: CloudFile, to: File) { files[file.name]!!.copyTo(to, true) }
+        files.map { (n, f) -> CloudFile(n, Backup.sha1(f), 0, f.length().toInt()) }.also { beforeUpload() }
+    override suspend fun download(account: Account, app: Int, file: CloudFile, to: File) { kotlinx.coroutines.delay(slow); downloads += file.name; files[file.name]!!.copyTo(to, true) }
     override suspend fun upload(account: Account, app: Int, files: Map<String, File>) {
         uploads++
+        last = files.keys.toSet()
         for ((n, f) in files) f.copyTo(this.files.getOrPut(n) { File(dir, "${this.files.size}") }, true)
     }
 }
@@ -48,11 +53,15 @@ class PhoneTest {
         phone.deleteRecursively()
     }
 
-    private fun pc(to: File) { javaClass.getResourceAsStream("/from_pc.dat")!!.use { i -> to.outputStream().use { i.copyTo(it) } } }
+    /** Copies a backup made by the PC program to wherever [to] puts each file. */
+    private fun pc(to: (String) -> File) {
+        fun res(n: String) = javaClass.getResourceAsStream("/from_pc/$n")!!.use { it.readBytes() }
+        for (n in res("list.txt").decodeToString().trim().lines()) to(n).writeBytes(res(n))
+    }
 
     @Test fun a_wholeSync() = runBlocking {
         val cloud = FakeCloud(File(app.cacheDir, "fake").apply { deleteRecursively(); mkdirs() })
-        pc(cloud.main)
+        pc { n -> if (n == "cloudsave.dat") cloud.main else File(cloud.main.parentFile, n).also { cloud.files[MAIN.replace("cloudsave.dat", n)] = it } }
         val store = Store(app)
         store.account = Account("someone", "secret-token")
         assertEquals(Account("someone", "secret-token"), Store(app).account)
@@ -72,15 +81,41 @@ class PhoneTest {
         File(phone, "s/a.sav").writeText("phone 1")
         assertEquals(listOf("Moon: Harbour"), go().uploaded)
         assertEquals(1, cloud.uploads)
-        val z = SaveZip(cloud.main)
+        val z = Backup(cloud.main)
         assertEquals(listOf("Saves", "Saves~2", "one.sav"), z.roots("g1"))
         assertEquals(2, go().same.size)
+
+        // Only what changed is sent, and only what's missing is fetched
+        java.io.RandomAccessFile(File(phone, "two/big"), "rw").use { it.seek(60_000); it.write(7); it.write(8) }
+        assertEquals(listOf("Two"), go().uploaded)
+        assertEquals("${cloud.last}", 3, cloud.last.size)       // the new piece, the index, and the old piece emptied
+        assertTrue(cloud.files.values.any { it.readText() == "unused" })
+        val big = File(phone, "two/big").readBytes()
+        java.io.RandomAccessFile(File(phone, "two/big"), "rw").use { it.seek(150_000); it.write(1); it.write(2) }
+        cloud.downloads.clear()
+        assertEquals(listOf("Two"), go("g2" to Keep.CLOUD).downloaded)
+        assertEquals("${cloud.downloads}", 1, cloud.downloads.count { "_p" in it })
+        assertArrayEquals(big, File(phone, "two/big").readBytes())
+
+        // Skipping leaves the save here alone
+        File(phone, "two/x").writeText("keep me")
+        cloud.slow = 1500
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { go("g2" to Keep.CLOUD) }
+        kotlinx.coroutines.delay(800)
+        job.cancel(); job.join()
+        cloud.slow = 0
+        assertEquals("keep me", File(phone, "two/x").readText())
+        assertTrue(phone.walk().none { it.name.endsWith(".savescum") })
+        assertEquals(listOf("Two"), go("g2" to Keep.CLOUD).downloaded)
 
         // Changed on both sides
         fun otherDevice(text: String) {
             val f = File(app.cacheDir, "other").apply { writeText(text) }
-            val next = File(app.cacheDir, "next.zip")
-            SaveZip(cloud.main).writeWith(next, "g2", "Two", listOf("Two"), mapOf("Two/x" to f), "2027-01-01T00:00:00")
+            val work = File(app.cacheDir, "otherwork").apply { deleteRecursively(); mkdirs() }
+            val c = Backup(cloud.main).Change(work)
+            c.put("g2", "Two", listOf("Two"), mapOf("Two/x" to f), mapOf("Two/x" to Backup.sha1(f)), "2027-01-01T00:00:00")
+            val next = File(app.cacheDir, "next")
+            for ((n, p) in c.save(next)) p.copyTo(cloud.files.getOrPut(Rules.piece(MAIN, n)) { File(cloud.main.parentFile, "o$n") }, true)
             next.copyTo(cloud.main, true)
         }
         otherDevice("pc 1")
@@ -117,7 +152,7 @@ class PhoneTest {
         File(phone, "new").mkdirs(); File(phone, "new/n.sav").writeText("n")
         val id = sync.addGame("Brand New", listOf(File(phone, "new").path))
         assertEquals(listOf("Brand New"), sync.sync(listOf(id)) {}.uploaded)
-        assertEquals(setOf("g1", "g2", id), SaveZip(cloud.main).gameIds)
+        assertEquals(setOf("g1", "g2", id), Backup(cloud.main).gameIds)
     }
 
     /** Saved for looking at in the build's log. */
@@ -165,7 +200,7 @@ class PhoneTest {
 
     @Test fun c_screens() {
         val cloud = File(app.filesDir, "cloud").apply { mkdirs() }
-        pc(File(cloud, "saves.zip"))
+        pc { n -> File(cloud, if (n == "cloudsave.dat") "saves.index" else n) }
         File(phone, "saves").mkdirs()
         File(phone, "saves/a.sav").writeText("x")
         // A made-up token, so Steam is out of reach: keep the phone offline for this one

@@ -30,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Headers
@@ -229,7 +230,7 @@ object Steam : Cloud {
             }
             input.use { i -> part.outputStream().use { i.copyTo(it) } }
         }
-        if (SaveZip.sha1(part) != file.sha) {
+        if (Backup.sha1(part) != file.sha) {
             part.delete()
             throw Trouble("The download from Steam was damaged. Try again.")
         }
@@ -248,12 +249,13 @@ object Steam : Cloud {
             for ((name, file) in files) send(cloud, app, name, file, batch.batchID)
             ok = true
         } finally {
-            runCatching { cloud.completeAppUploadBatch(app, batch.batchID, if (ok) EResult.OK else EResult.Fail).await() }
+            // Steam has to hear about it even if the user stopped us
+            withContext(NonCancellable) { runCatching { cloud.completeAppUploadBatch(app, batch.batchID, if (ok) EResult.OK else EResult.Fail).await() } }
         }
     }
 
     private suspend fun send(cloud: SteamCloud, app: Int, name: String, file: File, batch: Long) {
-        val sha = SaveZip.sha1(file).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val sha = Backup.sha1(file).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val size = file.length().toInt()
         val info = cloud.beginFileUpload(appId = app, fileSize = size, rawFileSize = size, fileSha = sha,
             timestamp = Date(), filename = name, canEncrypt = false, uploadBatchId = batch).await()
@@ -269,7 +271,7 @@ object Steam : Cloud {
             }
             sent = true
         } finally {
-            val kept = runCatching { cloud.commitFileUpload(sent, app, sha, name).await() }.getOrDefault(false)
+            val kept = withContext(NonCancellable) { runCatching { cloud.commitFileUpload(sent, app, sha, name).await() }.getOrDefault(false) }
             if (sent && !kept) throw Trouble("Steam didn't accept the upload. The game's cloud space may be full.")
         }
     }
