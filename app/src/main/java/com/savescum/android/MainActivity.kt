@@ -422,6 +422,8 @@ class MainActivity : ComponentActivity() {
         val saves by produceState(false, g) { value = m.sync.hasSaves(g) }
         Option(Icons.Default.CloudUpload, "Upload to cloud", if (ready && !saves) "There's no save on this phone yet" else "Replaces the cloud's save with this phone's",
             on = ready && saves) { m.upload(g) }
+        if (g.link.app.isNotEmpty() && !m.canCount) Option(Icons.Default.Timer, "Count playtime",
+            "Allow Usage access, so SaveScum can see how long it's on screen", Warn) { askForUsage() }
 
         Head("Where it saves on this phone")
         val roots = g.roots.ifEmpty { g.link.places.map { it.root } }
@@ -438,11 +440,10 @@ class MainActivity : ComponentActivity() {
 
         Head("More")
         Option(Icons.Default.Apps, if (g.link.app.isEmpty()) "Choose the app that plays it" else "App: ${appName(g.link.app)}", "Adds a Play button that syncs for you") { m.go(Screen.Apps(g.id)) }
-        if (g.link.app.isNotEmpty()) {
+        if (g.link.app.isNotEmpty() && m.canCount) {
             val many = Playtime.hasManyGames(g.link.app) || m.games.count { it.link.app == g.link.app } > 1
-            if (m.canCount) Option(Icons.Default.Timer, "Counting playtime", if (many) "Only when you start it with Play, as this app runs several games" else
-                "Whenever it's on screen, however you open it") {}
-            else Option(Icons.Default.Timer, "Count playtime", "Allow Usage access, so SaveScum can see how long it's on screen", Warn) { askForUsage() }
+            Option(Icons.Default.Timer, "Counting playtime", if (many) "Only when you start it with Play, as this app runs several games" else
+                "Whenever it's on screen, however you open it", click = null)
         }
         Option(Icons.Default.History, "Older copies", "Saves that a sync replaced on this phone", on = ready) { m.go(Screen.Copies(g.id)) }
         if (g.link.places.isNotEmpty()) Option(Icons.Default.LinkOff, "Remove from this phone", "Stops syncing it here. No saves are deleted") { m.forget(g.id) }
